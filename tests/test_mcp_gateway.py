@@ -200,9 +200,10 @@ class ArgumentTests(GatewayTestCase):
     def testWrongArgumentsAreToldPreciselyAndNeverReachTheServer(self):
         schema = {"type": "object", "properties": {"path": {"type": "string"}, "count": {"type": "integer"}}, "required": ["path"], "additionalProperties": False}
         self.assertIn("needs", checkArguments("files__read_file", schema, {}))
-        self.assertIn("count must be an integer", checkArguments("files__read_file", schema, {"path": "a", "count": "two"}))
-        self.assertIn("no such argument", checkArguments("files__read_file", schema, {"path": "a", "colour": 1}))
-        self.assertIn("JSON object", checkArguments("files__read_file", schema, "a"))
+        self.assertEqual(checkArguments("files__read_file", schema, {"path": "a", "count": "two"}), 'count must be a whole number, not "two".')
+        self.assertEqual(checkArguments("files__read_file", schema, {"path": "a", "colour": 1, "cont": 2}),
+                         "files__read_file has no argument colour, cont. Did you mean count? Its arguments: path* (text), count (whole number) (* is needed).")
+        self.assertIn("must be an object that names each of them. Its arguments: path* (text), count (whole number)", checkArguments("files__read_file", schema, "a"))
         self.assertEqual(checkArguments("files__read_file", schema, {"path": "a"}), "")
         text, error = self.link(self.loop()).call("files__write_file", {"path": 3})
         self.assertTrue(error)
@@ -227,14 +228,82 @@ class ArgumentTests(GatewayTestCase):
                  ({"path": "a", "line": None, "all": ""}, {"path": "a"}), ({"path": "a", "all": "Yes"}, {"path": "a", "all": True}), ({"path": "a", "paths": "b.md"}, {"path": "a", "paths": ["b.md"]}),
                  ({"path": "a", "paths": "['b', 'c',]"}, {"path": "a", "paths": ["b", "c"]}), ({"path": "a", "ids": ["3", 4]}, {"path": "a", "ids": [3, 4]}), ({"path": "a", "ids": 3}, {"path": "a", "ids": [3]}),
                  ({"path": "a", "options": '{"deep": "true"}'}, {"path": "a", "options": {"deep": True}}), ({"path": "a", "mode": "Append "}, {"path": "a", "mode": "append"}),
-                 ({"path": "a", "maybe": None}, {"path": "a", "maybe": None}), ({"path": "a", "maybe": "3"}, {"path": "a", "maybe": 3}), ({"Path": "a", "newText": "x"}, {"path": "a", "new_text": "x"})]
+                 ({"path": "a", "maybe": None}, {"path": "a", "maybe": None}), ({"path": "a", "maybe": "3"}, {"path": "a", "maybe": 3}), ({"Path": "a", "newText": "x"}, {"path": "a", "new_text": "x"}),
+                 ({"path": "a", "all": 1}, {"path": "a", "all": True}), ({"path": ["a"]}, {"path": "a"})]
         for written, read in cases:
             self.assertEqual(coerceArguments(schema, written), read, written)
             self.assertEqual(checkArguments("tool", schema, read), "", written)
-        for written in ({"path": "a", "line": "twelve"}, {"path": "a", "all": 1}, {"path": "a", "paths": "[broken"}, {"path": "a", "mode": "delete"}, {"path": None}, {"path": ["a"]},
+        for written in ({"path": "a", "line": "twelve"}, {"path": "a", "all": 2}, {"path": "a", "paths": "[broken"}, {"path": "a", "mode": "delete"}, {"path": None}, {"path": ["a", "b"]},
                         {"path": "a", "line": True}, {"path": "a", "new-text": "x", "new_text": "y"}):
             self.assertEqual(coerceArguments(schema, written), written)
             self.assertNotEqual(checkArguments("tool", schema, written), "", written)
+
+    # A model writes the words other tools use for the same argument (file_path, old_string, offset and limit), its arguments inside one more object,
+    # a last line instead of a number of lines, and thoughts beside the arguments: the call is read as it was meant. Two arguments that could be
+    # meant, or none, stay as they were written, and go back to the model.
+    def testWhatAModelMeantInTheWordsOfOtherToolsIsRead(self):
+        from call_arguments import coerceArguments
+        text = {"type": "string"}
+        read = {"type": "object", "properties": {"path": text, "start_line": {"type": "integer"}, "line_count": {"type": "integer"}}, "required": ["path"], "additionalProperties": False}
+        edit = {"type": "object", "properties": {"path": text, "old_text": text, "new_text": text, "replace_all": {"type": "boolean"}, "reason": text},
+                "required": ["path", "old_text", "new_text"], "additionalProperties": False}
+        send = {"type": "object", "properties": {"to": text, "text": text}, "required": ["to", "text"], "additionalProperties": False}
+        cases = [(read, {"file_path": "a.md", "offset": "3", "limit": 5}, {"path": "a.md", "start_line": 3, "line_count": 5}),
+                 (read, {"path": "a.md", "start_line": 3, "end_line": 7}, {"path": "a.md", "start_line": 3, "line_count": 5}),
+                 (read, {"input": {"path": "a.md"}}, {"path": "a.md"}), (read, {"arguments": '{"file": "a.md"}'}, {"path": "a.md"}),
+                 (read, {"path": "a.md", "thought": "I need it first", "reasoning": "..."}, {"path": "a.md"}),
+                 (edit, {"file_path": "a.py", "old_string": "a", "new_string": "b", "explanation": "fix"}, {"path": "a.py", "old_text": "a", "new_text": "b", "reason": "fix"}),
+                 (edit, {"path": "a.py", "old_str": "a", "new_str": "b", "replace_all": 1}, {"path": "a.py", "old_text": "a", "new_text": "b", "replace_all": True}),
+                 (send, {"recipient": "Writer", "message": "Hi"}, {"to": "Writer", "text": "Hi"}),
+                 (read, {"type": "object", "parameters": {"path": "a.md", "start_line": 1}}, {"path": "a.md", "start_line": 1}),
+                 (read, {"type": "object", "parameters": {"type": "object", "parameters": {"path": "a.md"}}}, {"path": "a.md"})]
+        for schema, written, meant in cases:
+            self.assertEqual(coerceArguments(schema, written), meant, written)
+            self.assertEqual(checkArguments("tool", schema, meant), "", written)
+        # A tool of another program may take more than its schema says: only the case and the separators of its keys are read as meant.
+        loose = {"type": "object", "properties": {"path": text}}
+        self.assertEqual(coerceArguments(loose, {"file": "a.md", "thought": "x"}), {"file": "a.md", "thought": "x"})
+        self.assertEqual(coerceArguments(loose, {"Path": "a.md"}), {"path": "a.md"})
+        self.assertEqual(coerceArguments(loose, {"input": {"path": "a.md"}}), {"input": {"path": "a.md"}})
+        for schema, written in ((read, {"file": "a.md", "file_path": "b.md"}), (edit, {"path": "a", "old_text": "a", "new_text": "b", "replace": "c"}),
+                                (read, {"input": {"colour": 1}}), (read, {"path": "a.md", "end_line": 2, "start_line": 5}), (send, {"to": "Writer", "text": "Hi", "agent": "x"})):
+            self.assertNotEqual(checkArguments("tool", schema, coerceArguments(schema, written)), "", written)
+
+    # Values written without their names fit the tool only when one fit is possible.
+    def testValuesWithoutTheirNamesFitTheToolWhenOneFitOnlyIsPossible(self):
+        from call_arguments import fitArguments
+        text = {"type": "string"}
+        read = {"type": "object", "properties": {"path": text, "start_line": {"type": "integer"}, "line_count": {"type": "integer"}}, "required": ["path"]}
+        edit = {"type": "object", "properties": {"path": text, "old_text": text, "new_text": text}, "required": ["path", "old_text", "new_text"]}
+        many = {"type": "object", "properties": {"paths": {"type": "array", "items": text}}, "required": ["paths"]}
+        self.assertEqual(fitArguments(read, "a.md"), {"path": "a.md"})
+        self.assertEqual(fitArguments(many, ["a.md", "b.md"]), {"paths": ["a.md", "b.md"]})
+        self.assertEqual(fitArguments(edit, ["a.py", "x", "y"]), {"path": "a.py", "old_text": "x", "new_text": "y"})
+        self.assertEqual(fitArguments(read, positional=["a.md", 3]), {"path": "a.md", "start_line": 3})
+        self.assertEqual(fitArguments(read, positional=["a.md"], given={"line_count": 2}), {"path": "a.md", "line_count": 2})
+        self.assertEqual(fitArguments({"type": "object", "properties": {"query": text}}, "bees"), {"query": "bees"})
+        self.assertIsNone(fitArguments(edit, "a.py"))
+        self.assertIsNone(fitArguments(edit, ["a.py", "x"]))
+        self.assertIsNone(fitArguments(read, positional=[1, 2, 3, 4]))
+        self.assertIsNone(fitArguments(read, positional=[]))
+        self.assertIsNone(fitArguments(edit, positional=["a.py"]))
+        self.assertIsNone(fitArguments({"type": "object", "properties": {"a": text, "b": text}}, "x"))
+
+    # The words that go back say what the tool takes: what an argument it needs is, the arguments it has, and the closest name of a tool.
+    def testTheWordsOfAWrongCallShowWhatTheToolTakes(self):
+        from call_arguments import closeNames, coerceArguments
+        schema = {"type": "object", "properties": {"path": {"type": "string", "description": "The file to read."}, "mode": {"type": "string", "enum": ["a", "b"]}},
+                  "required": ["path"], "additionalProperties": False}
+        self.assertEqual(checkArguments("files__read_file", schema, {}), "files__read_file needs path (text: The file to read.).")
+        self.assertEqual(checkArguments("files__read_file", schema, {"path": "x", "mode": "c"}), 'mode must be one of a, b, not "c".')
+        # A small model that copies the description of a tool instead of calling it is told so (Llama 3.2 1B did, in a real run).
+        echoed = {"type": "object", "properties": {"path": {"type": "string", "description": "The file to read."}}, "required": ["path"]}
+        self.assertEqual(checkArguments("files__read_file", schema, coerceArguments(schema, echoed)), 'This is the description of files__read_file, not a call of it: give the value of '
+                         'each argument, like {"path": "..."}. Its arguments: path* (text), mode (one of: a, b) (* is needed).')
+        names = ["files__read_file", "files__write_file", "files__edit_file", "team__send_message"]
+        self.assertEqual(closeNames("files__reed_file", names), ["files__read_file"])
+        self.assertEqual(closeNames("send_mesage", names), ["team__send_message"])
+        self.assertEqual(closeNames("launch_rocket", names), [])
 
     def testTheToolAModelMeantIsFoundOnlyWhenOneToolCanBeMeant(self):
         from call_arguments import nearName

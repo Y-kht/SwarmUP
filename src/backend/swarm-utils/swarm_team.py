@@ -7,6 +7,7 @@ import agent_prompts as prompts
 from background_processes import stopProcesses
 from harness_utils import SUMMARY_LENGTH, USER_NAME
 from loose_json import readReply
+from reply_words import byNames, nameOf
 from model_adapters import adapterOf
 
 
@@ -19,9 +20,10 @@ BROADCAST_NAMES = ("all", "everyone", "everybody", "team", "all agents")
 # The agents of a swarm (Swarm in swarm_harness.py): who joins and who leaves, their models, who waits for whom, and what a user interface reads of them.
 # The plan of a leader: {agent: [the agents it waits for]} for each of the workers. A leader often writes one name where a list is asked, or
 # null for nobody. KeyError when a worker is not in the plan.
+# The names a leader writes in another case or form ("writer" for Writer) are the agents it means (reply_words.nameOf).
 def readWaits(draft, workers):
-    plan = readReply(draft)
-    return {name: [str(other) for other in ([plan[name]] if isinstance(plan[name], str) else plan[name] or [])] for name in workers}
+    plan = byNames(readReply(draft), workers)
+    return {name: [nameOf(str(other), workers) for other in ([plan[name]] if isinstance(plan[name], str) else plan[name] or [])] for name in workers}
 
 
 class SwarmTeam:

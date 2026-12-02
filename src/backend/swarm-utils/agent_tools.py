@@ -15,12 +15,13 @@
 import contextlib
 import difflib
 import json
+import re
 import shutil
 import urllib.parse
 from pathlib import Path
 
 import harness_utils
-from agent_storehouse import (MAX_READ_BYTES, agentWorkspace, cleanRequest, describeTree, extractText, findFiles, findPath, isInside, safeName, searchFiles,
+from agent_storehouse import (MAX_READ_BYTES, agentWorkspace, cleanRequest, describeTree, extractText, findFiles, findPath, inFolder, isInside, safeName, searchFiles,
                               splitPlace)
 from agent_transfer import TransferTools
 from background_processes import ProcessTools
@@ -42,6 +43,13 @@ NEEDS_SCRIPT_NOTE = ("\nThis page shows its text with JavaScript, which SwarmUP 
                      "of the site, or another site with the same information.")
 BACKUPS_FOLDER = "backups"
 MEMORY_PLACES = ("@memory", "@long-term")
+# The number files__read_file shows before each line, which a model copies with the line.
+LINE_NUMBER = re.compile(r"^[ \t]*\d+\t")
+TAB = 4
+# The closest passage of a file is looked for in a file and a passage of this size at most.
+CLOSEST_LINES = 3000
+CLOSEST_PASSAGE = 80
+CLOSEST_RATIO = 0.5
 
 
 def describeDiff(before, after, name):
@@ -79,6 +87,85 @@ def linesOf(text, passage, most=6):
         lines.append(text.count("\n", 0, position) + 1)
         position = text.find(passage, position + len(passage))
     return ("lines " if len(lines) > 1 else "line ") + ", ".join(str(line) for line in lines[:most]) + (" and more" if len(lines) > most else "")
+
+
+def withoutNumbers(text):
+    lines = text.split("\n")
+    written = [line for line in lines if line.strip()]
+    return "\n".join(LINE_NUMBER.sub("", line) for line in lines) if written and all(LINE_NUMBER.match(line) for line in written) else text
+
+
+# Where the line a passage was copied from starts, from the number files__read_file showed before it: it says which one of the same lines is meant.
+def numberedStart(before, old):
+    first = LINE_NUMBER.match(old.lstrip("\r\n"))
+    if first is None:
+        return None
+    number = int(first.group(0).strip())
+    lines = before.splitlines(keepends=True)
+    return sum(len(line) for line in lines[:number - 1]) if 1 <= number <= len(lines) else None
+
+
+def shapeOf(line):
+    return line.rstrip("\r\n").expandtabs(TAB).rstrip()
+
+
+# A line of new_text with the indentation of the file: tabs where the file has tabs, spaces where it has spaces.
+def reindent(line, tabs):
+    body = line.lstrip(" \t")
+    width = len(line[:len(line) - len(body)].expandtabs(TAB))
+    return ("\t" * (width // TAB) + " " * (width % TAB) if tabs else " " * width) + body
+
+
+# The lines of the file that old_text means when only their spaces and tabs differ (tabs for spaces, spaces at the ends of the lines), with
+# new_text in the indentation of the file: (start, end, the new text), or None when no passage, or several, are so.
+def linePassage(before, old, new):
+    lines, wanted = before.splitlines(keepends=True), [shapeOf(line) for line in old.strip("\r\n").splitlines()]
+    if not wanted or not any(wanted) or len(wanted) > len(lines):
+        return None
+    shapes = [shapeOf(line) for line in lines]
+    hits = [index for index in range(len(lines) - len(wanted) + 1) if shapes[index:index + len(wanted)] == wanted]
+    if len(hits) != 1:
+        return None
+    region = lines[hits[0]:hits[0] + len(wanted)]
+    start = sum(len(line) for line in lines[:hits[0]])
+    ending, tabs = ("\r\n" if region[0].endswith("\r\n") else "\n"), any(line.startswith("\t") for line in region)
+    text = ending.join(reindent(line, tabs) for line in new.replace("\r\n", "\n").split("\n"))
+    if region[-1].endswith("\n") and not text.endswith("\n"):
+        text += ending
+    return start, start + sum(len(line) for line in region), text
+
+
+# old_text and new_text as the model meant them, when old_text is not in the file as it was written: without the numbers of the lines that
+# files__read_file shows, with the line ends of the file, or with its indentation. (start, end, the new text, what was set aside), or None.
+def meantPassage(before, old, new):
+    plainOld, plainNew = withoutNumbers(old), withoutNumbers(new)
+    tries = [(plainOld, plainNew if plainOld != old else new, "the numbers of its lines")]
+    if "\r\n" in before:
+        tries.append((plainOld.replace("\r\n", "\n").replace("\n", "\r\n"), tries[0][1].replace("\r\n", "\n").replace("\n", "\r\n"), "its line ends"))
+    for passage, replacement, why in tries:
+        found = before.count(passage) if passage != old and passage else 0
+        start = before.find(passage) if found == 1 else numberedStart(before, old) if found > 1 and why == tries[0][2] else None
+        if start is not None and start >= 0 and before.startswith(passage, start):
+            return start, start + len(passage), replacement, why
+    found = linePassage(before, plainOld, tries[0][1])
+    return (*found, "its spaces and tabs") if found else None
+
+
+# The passage of a file closest to the one a model could not find, with the numbers of its lines, to copy exactly.
+def closestPassage(before, old):
+    lines, wanted = before.splitlines(), [line.strip() for line in withoutNumbers(old).strip("\r\n").splitlines()]
+    if not wanted or len(lines) > CLOSEST_LINES or len(wanted) > CLOSEST_PASSAGE:
+        return ""
+    target, best, where = "\n".join(wanted), CLOSEST_RATIO, None
+    for index in range(max(1, len(lines) - len(wanted) + 1)):
+        window = "\n".join(line.strip() for line in lines[index:index + len(wanted)])
+        matcher = difflib.SequenceMatcher(None, window, target, autojunk=False)
+        if matcher.quick_ratio() > best and matcher.ratio() > best:
+            best, where = matcher.ratio(), index
+    if where is None:
+        return ""
+    shown = "\n".join(f"{number:>6}\t{line}" for number, line in enumerate(lines[where:where + len(wanted)], where + 1))
+    return f" The closest passage is at line {where + 1}:\n{shown}"
 
 
 class Toolbox(TransferTools, ProcessTools):
@@ -124,8 +211,7 @@ class Toolbox(TransferTools, ProcessTools):
     # The path of a file or a folder that may not exist yet, inside its place.
     def target(self, text):
         place, root, rest = splitPlace(self.places, text, self.root)
-        candidate = Path(cleanRequest(rest)).expanduser()
-        candidate = candidate if candidate.is_absolute() else root / candidate
+        candidate = inFolder(root, cleanRequest(rest))
         if not cleanRequest(rest) or not isInside(root, candidate) or candidate.resolve() == root:
             where = f"{place}" if place else f"your folder {self.root}"
             raise ToolProblem(f"{cleanRequest(text) or 'This path'} is not a path inside {where}.")
@@ -294,12 +380,22 @@ class Toolbox(TransferTools, ProcessTools):
             return self.store(spot, before + ("" if before.endswith("\n") else "\n") + content, before, reason, "add to")
         return self.store(spot, content, before, reason, "create" if before is None else "replace")
 
+    # old_text is changed where it is; a passage written with the numbers of its lines, other line ends or other spaces and tabs is the passage
+    # the model meant when one passage only can be (meantPassage), and the model is told what was set aside.
     def edit_file(self, path, old_text, new_text, replace_all=False, reason=""):
         spot = self.locate(path)
         before = self.currentText(spot)
+        if before is None:
+            raise ToolProblem(f"There is no file {spot.name}. Create it with files__write_file.")
         found = before.count(old_text) if old_text else 0
         if not found:
-            raise ToolProblem(f"old_text is not in {spot.name}. Read the file again (files__read_file) and copy the passage exactly, spaces and line breaks included.")
+            meant = meantPassage(before, old_text, new_text) if old_text and old_text.strip() else None
+            if meant is None:
+                raise ToolProblem(f"old_text is not in {spot.name}. Read the file again (files__read_file) and copy the passage exactly, spaces and line breaks included, "
+                                  f"without the numbers of the lines.{closestPassage(before, old_text) if old_text else ''}")
+            start, end, text, why = meant
+            done = self.store(spot, before[:start] + text + before[end:], before, reason, "change")
+            return f"{done} old_text was found once {why} were set aside: copy it exactly next time."
         if found > 1 and not replace_all:
             raise ToolProblem(f"old_text is {found} times in {spot.name}, at {linesOf(before, old_text)}. To change one of them, give old_text again with the line before it "
                               "too (or the line after it), so that it is found only once. Set replace_all to true only if every one of them must change.")

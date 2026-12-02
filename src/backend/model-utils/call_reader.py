@@ -1,34 +1,39 @@
 # The calls of tools a model wrote in its text (ADP-04). A model is asked for <tool_call>{"name": ..., "arguments": {...}}</tool_call>, and
-# most models write that. But each family of models learned its own way (a list of calls, the whole answer as JSON, <function=name>{...},
-# name(key=value), Action: name ...), and a small model often gets the JSON almost right. Whatever was written, one of three things happens:
+# most models write that. But each family of models learned its own way (a list of calls, the whole answer as JSON, name(key=value),
+# Action: name ..., and the markups of call_formats.py: XML parameters, GLM, Gemma 4, gpt-oss, Kimi, DeepSeek, Mistral), and a small model
+# often gets the JSON almost right. Whatever was written, one of three things happens:
 # - it is a call that can be read: it is given as {"id", "name", "arguments"}, the arguments being an object;
-# - it is a call that cannot be read: it is given with a "problem", which goes back to the model in words that say what to write instead;
+# - it is a call that cannot be read: it is given with a "problem", which goes back to the model in words that say what to write instead. When
+#   only the names of its arguments are missing (a text where an object was asked, name("a.md")), what was written goes with it ("loose" or
+#   "positional"), and the link of the agent fits it to the arguments of the tool when one fit only is possible (mcp_gateway.AgentLink.settle);
 # - it is not a call: it stays in the text of the answer.
 # Nothing here raises, and nothing is run from what a model wrote. The gateway (mcp_gateway.py) checks the name and the arguments afterwards.
 import ast
 import json
 import re
-import uuid
 
+from call_formats import (BAD_API_JSON, BAD_ARGUMENTS, BAD_JSON, KINDS, NO_NAME, POSITIONAL, THINKING, TURN_MARKERS, WRAPPERS, answerText, cutSpans,  # noqa: F401
+                          knownName, newCallId, outsideThinking, readFamilyCalls)
 from loose_json import FENCE, READ_ERRORS, decodeAt, literalOf, parseJson, parsePython, readLoose, readValues, unfence
+from tool_guide import exampleArguments, propertiesOf, schemaOf
 
 
 TAG_WORDS = r"(?:tool[_ -]?calls?|function[_ -]?calls?|tool[_ -]?use)"
-OPEN_TAGS = rf"<\|?\s*{TAG_WORDS}\s*\|?>|\[TOOL_CALLS\]"
+# An opening tag that lost its < (```tool_call>{...}</tool_call>, seen in a real run) still opens a call.
+OPEN_TAGS = rf"<\|?\s*{TAG_WORDS}\s*\|?>|\[TOOL_CALLS\]|(?<![<|/\w])`*{TAG_WORDS}>(?=\s*[{{\[])"
 CLOSE_TAGS = rf"<\|?\s*/\s*{TAG_WORDS}\s*\|?>|\[/TOOL_CALLS\]"
 OPEN_TAG = re.compile(OPEN_TAGS, re.IGNORECASE)
 CLOSE_TAG = re.compile(CLOSE_TAGS, re.IGNORECASE)
 BODY_END = re.compile(rf"(?P<close>{CLOSE_TAGS})|(?P<open>{OPEN_TAGS})", re.IGNORECASE)
 FENCE_START = re.compile(r"\s*```[ \t]*[\w+.-]*[ \t]*\r?\n?")
 AFTER_VALUES = re.compile(r"[\s}\];,]*(?:```)?\s*")
-THINKING = re.compile(r"<think(?:ing)?>.*?(?:</think(?:ing)?>|\Z)", re.DOTALL | re.IGNORECASE)
-FUNCTION_TAG = re.compile(r"<function\s*=\s*[\"']?([\w.:-]+)[\"']?\s*>(.*?)(?:</function>|\Z)", re.DOTALL | re.IGNORECASE)
-INVOKE_TAG = re.compile(r"<invoke\s+name\s*=\s*[\"']?([\w.:-]+)[\"']?\s*>(.*?)(?:</invoke>|\Z)", re.DOTALL | re.IGNORECASE)
-PARAMETER_START = re.compile(r"<parameter\s+name\s*=\s*[\"']?([\w.:-]+)[\"']?\s*>", re.IGNORECASE)
-PARAMETER_END = re.compile(r"</parameter\s*>", re.IGNORECASE)
-INVOKE_WRAP = re.compile(r"</?(?:function_calls|invoke)\s*>", re.IGNORECASE)
-STARTED_CALL = re.compile(rf"\s*(?:{OPEN_TAGS}|<function\s*=|<invoke\s|(?:```(?:json)?\s*)?\[?\s*\{{\s*\"name\")", re.IGNORECASE)
-CALL_NAME = re.compile(r"\"name\"\s*:\s*\"([^\"]+)\"")
+# What starts a call, for an answer cut while it was written: a tag of a call, a markup of call_formats.py, or JSON that names a tool.
+STARTED_CALL = re.compile(rf"\s*(?:{OPEN_TAGS}|<function\s*[=\s]|<invoke\s|<\|tool_call>|<start_function_call>|<\|tool_calls?_section_begin\|>|<\|tool_call_begin\|>|"
+                          r"<[｜|]tool▁calls?▁begin[｜|]>|<tool_call>\s*[\w.:-]+\s*<arg_key>|(?:<\|start\|>\s*assistant\s*)?(?:<\|channel\|>\s*\w+\s*)?to=functions\.|"
+                          r"(?:```(?:json)?\s*)?\[?\s*\{\s*\"name\")", re.IGNORECASE)
+# The name of a tool in a call that cannot be read, in each form a call is written in.
+CALL_NAME = re.compile(r"\"name\"\s*:\s*\"([^\"]+)\"|<function\s*(?:=\s*|\s+name\s*=\s*)[\"']?([\w.:-]+)|<invoke\s+name\s*=\s*[\"']?([\w.:-]+)|to=(?:functions\.)?([\w.:-]+)|"
+                       r"\[TOOL_CALLS\]\s*([\w.:-]+)\s*\[|(?<![\w.])call\s*:\s*([\w.:-]+?)\s*\{|<tool_call>\s*([\w.:-]+)\s*<arg_key>", re.IGNORECASE)
 NAME_FIRST = re.compile(r"\s*([A-Za-z_][\w.:-]*)\s*[:=(]?\s*(?=\{|$)")
 LOOSE_START = re.compile(r"\s*\{\s*\"name\"\s*:\s*\"([^\"]+)\"\s*,\s*\"(?:arguments|parameters|args|input)\"\s*:\s*\{")
 LOOSE_KEY = re.compile(r"\s*,?\s*\"([A-Za-z_]\w*)\"\s*:\s*")
@@ -36,6 +41,8 @@ LOOSE_TEXT_END = re.compile(r"(?<!\\)\"(?=\s*(?:,\s*\"[A-Za-z_]\w*\"\s*:|$))")
 # A quote that nothing escapes (an even number of backslashes before it), and a backslash that starts no escape of JSON.
 LOOSE_QUOTE = re.compile(r"(?<!\\)((?:\\\\)*)\"")
 BAD_ESCAPE = re.compile(r"\\(?![\"\\/bfnrtu])")
+# What only marks a call or the end of a turn, around JSON that is the call: <|python_tag|>{...} (Llama), functools[{...}] (Phi-4-mini).
+CALL_MARKERS = re.compile(rf"{TURN_MARKERS.pattern}|\bfunctools\s*(?=\[)", re.IGNORECASE)
 # The words the models use for the name of the tool and for its arguments, the asked ones first.
 NAME_KEYS = ("name", "tool", "tool_name", "toolName", "function", "function_name", "action")
 ARGUMENT_KEYS = ("arguments", "parameters", "args", "input", "params", "kwargs", "tool_input", "action_input", "inputs")
@@ -45,34 +52,55 @@ CALL_TYPES = ("function", "tool_call", "tool_use", "function_call")
 NAME_CHARS = 2000
 # An answer with this many calls that cannot be read is not read further: the model is told about these, and writes its calls again.
 BAD_LIMIT = 8
+MOST_PYTHON_CALLS = 40
 # The places of an answer without tags where a call may start are tried this many times at most: each try reads the text from there.
 TRIES = 200
-BAD_JSON = "this tool call is not valid JSON ({error}). Write it again, with every quote and backslash of a text escaped."
-NO_NAME = 'this tool call does not name a tool. Write it as {"name": "<the tool>", "arguments": {...}}.'
-BAD_ARGUMENTS = 'the arguments of {name} must be a JSON object like {{"key": value}}, not {kind}. Write the call again.'
-BAD_API_JSON = "its arguments were not valid JSON. Write them again."
-KINDS = {str: "a text", list: "a list", int: "a number", float: "a number", bool: "true or false"}
-
-
-def newCallId():
-    return f"call_{uuid.uuid4().hex[:12]}"
 
 
 def describeJsonError(error):
     return f"{error.msg} at character {error.pos}" if isinstance(error, json.JSONDecodeError) else str(error)
 
 
-# The tools a model was given, as {name: the properties of its arguments}. None when nobody said which tools it has.
+# The tools a model was given, as {name: the properties of its arguments}, with schemas, {name: the schema of its arguments}, for the words that
+# say how to call one. None when nobody said which tools it has.
+class KnownTools(dict):
+    def __init__(self, tools):
+        tools = [tool for tool in tools if isinstance(tool, dict)]
+        super().__init__({str(tool.get("name")): propertiesOf(schemaOf(tool)) for tool in tools})
+        self.schemas = {str(tool.get("name")): schemaOf(tool) for tool in tools}
+
+
 def knownTools(tools):
-    if tools is None:
-        return None
-    return {str(tool.get("name")): ((tool.get("parameters") or {}).get("properties") or {}) for tool in tools if isinstance(tool, dict)}
+    return None if tools is None else KnownTools(tools)
+
+
+def namesIn(text):
+    return [next(part for part in match.groups() if part) for match in CALL_NAME.finditer(str(text)[:NAME_CHARS])]
+
+
+def schemaFor(names, name):
+    return (getattr(names, "schemas", None) or {}).get(name) if names is not None else None
+
+
+# The arguments of a tool as an example, without values: {"path": "..."}, or what any call looks like when the tool is not known.
+def argumentsExample(names, name):
+    schema = schemaFor(names, name)
+    return json.dumps(exampleArguments(schema), ensure_ascii=False) if schema else '{"<argument>": <value>}'
+
+
+def pythonExample(names, name):
+    schema = schemaFor(names, name)
+    return f"{name}({', '.join(f'{key}=...' for key in exampleArguments(schema))})" if schema else f'{name}(<argument>="...")'
 
 
 # A call that cannot be run, with the name of its tool when it can be seen, so the model is told about the call it meant.
 def badCall(body, problem, names=None, name=None):
-    seen = [name] if name else [found for found in CALL_NAME.findall(str(body)[:NAME_CHARS]) if names is None or found in names]
+    seen = [name] if name else [found for found in namesIn(body) if names is None or knownName(found, names)]
     return {"id": newCallId(), "name": seen[0] if seen else "unknown", "arguments": {}, "text": str(body), "problem": problem}
+
+
+def badArguments(name, value, names):
+    return BAD_ARGUMENTS.format(name=name, example=argumentsExample(names, name), kind=KINDS.get(type(value), "that"))
 
 
 # The arguments of a call when they are an object: as such, as JSON in a text (some models write them twice encoded), or nothing at all.
@@ -90,8 +118,9 @@ def argumentsOf(value):
     return read if isinstance(read, dict) else None
 
 
-# (the name, the arguments) of a call written as an object, in the shapes the models use: {"name", "arguments"}, {"tool", "parameters"},
-# {"function": {"name", "arguments"}}, {"<the tool>": {...}}, or the arguments beside the name. ValueError says what is wrong with it.
+# (the name, the arguments, what was written as the arguments when it is not an object) of a call written as an object, in the shapes the
+# models use: {"name", "arguments"}, {"tool", "parameters"}, {"function": {"name", "arguments"}}, {"<the tool>": {...}}, or the arguments
+# beside the name. ValueError says what is wrong with it.
 def shapeOf(data, names):
     if not isinstance(data, dict):
         raise ValueError(NO_NAME)
@@ -101,7 +130,7 @@ def shapeOf(data, names):
     if key is None:
         only = next(iter(data.items())) if len(data) == 1 else (None, None)
         if names and only[0] in names and argumentsOf(only[1]) is not None:
-            return only[0], argumentsOf(only[1])
+            return only[0], argumentsOf(only[1]), None
         raise ValueError(NO_NAME)
     name = data[key].strip()
     properties = (names or {}).get(name) or {}
@@ -110,17 +139,19 @@ def shapeOf(data, names):
             continue
         arguments = argumentsOf(data[other])
         if arguments is not None:
-            return name, arguments
+            return name, arguments, None
         if other in ARGUMENT_KEYS[:2]:
-            raise ValueError(BAD_ARGUMENTS.format(name=name, kind=KINDS.get(type(data[other]), "that")))
-    return name, {other: value for other, value in data.items() if other != key and not (other == "type" and value in CALL_TYPES)}
+            return name, None, data[other]
+    return name, {other: value for other, value in data.items() if other != key and not (other == "type" and value in CALL_TYPES)}, None
 
 
 def callOf(item, names, body):
     try:
-        name, arguments = shapeOf(item, names)
+        name, arguments, loose = shapeOf(item, names)
     except ValueError as error:
         return badCall(body, str(error), names)
+    if arguments is None:
+        return {**badCall(body, badArguments(name, loose, names), names, name), "loose": loose}
     return {"id": newCallId(), "name": name, "arguments": arguments}
 
 
@@ -136,23 +167,38 @@ def callsOf(value, names, body):
     return calls[:1] if all(call.get("problem") for call in calls) else calls
 
 
-# name(key=value, ...), as Python writes a call (Llama, Gemma), also inside print(...) and in a list. Only plain values are read, and nothing is run.
-def pythonCalls(source, names):
+# The expressions of a text of Python: one (a call, or a list of calls), or one on each line (OLMo writes its calls so).
+def pythonNodes(source):
     try:
         body = parsePython(source)
-        nodes = body.elts if isinstance(body, (ast.List, ast.Tuple)) else [body]
-        calls = []
-        for node in nodes:
+        return body.elts if isinstance(body, (ast.List, ast.Tuple)) else [body]
+    except SyntaxError:
+        statements = parsePython(source, "exec")
+        if not statements or not all(isinstance(statement, ast.Expr) for statement in statements):
+            raise ValueError("not calls") from None
+        return [statement.value for statement in statements]
+
+
+# name(key=value, ...), as Python writes a call (Llama, Gemma, OLMo), also inside print(...) and in a list. Only plain values are read, and
+# nothing is run. Values without their names (name("a.md")) go with the call, for the link to fit them to the arguments of the tool.
+def pythonCalls(source, names):
+    try:
+        nodes, calls = pythonNodes(source), []
+        for node in nodes[:MOST_PYTHON_CALLS]:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print" and len(node.args) == 1:
                 node = node.args[0]
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)) or (names is not None and node.func.id not in names):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)) or not knownName(node.func.id, names) or any(keyword.arg is None for keyword in node.keywords):
                 return []
-            arguments = literalOf(node.args[0]) if len(node.args) == 1 and isinstance(node.args[0], ast.Dict) and not node.keywords else None
-            if arguments is None:
-                if node.args or any(keyword.arg is None for keyword in node.keywords):
+            name = node.func.id
+            if len(node.args) == 1 and isinstance(node.args[0], ast.Dict) and not node.keywords:
+                calls.append({"id": newCallId(), "name": name, "arguments": literalOf(node.args[0])})
+                continue
+            call = {"id": newCallId(), "name": name, "arguments": {keyword.arg: literalOf(keyword.value) for keyword in node.keywords}}
+            if node.args:
+                if names is None:
                     return []
-                arguments = {keyword.arg: literalOf(keyword.value) for keyword in node.keywords}
-            calls.append({"id": newCallId(), "name": node.func.id, "arguments": arguments})
+                call.update(positional=[literalOf(argument) for argument in node.args], problem=POSITIONAL.format(name=name, example=pythonExample(names, name)))
+            calls.append(call)
         return calls
     except READ_ERRORS:
         return []
@@ -197,15 +243,16 @@ def readLooseText(raw):
     return parseJson(f'"{fixed}"')
 
 
-# What stands between the tags of a call when it is not plain JSON: the name before its arguments (name {...}, name({...}), name(key=value)),
-# JSON that needs a repair, or a text with quotes that are not escaped. What cannot be read goes back to the model, with the first error.
+# What stands between the tags of a call when it is not plain JSON: a markup of call_formats.py, the name before its arguments (name {...},
+# name({...}), name(key=value)), JSON that needs a repair, or a text with quotes that are not escaped. What cannot be read goes back to the
+# model, with the first error.
 def readLooseBody(body, names):
     inner = unfence(body)
-    calls = readFunctionTags(inner, names)[0]
+    calls = readFamilyCalls(inner, names)[0]
     if calls:
         return calls
     first = NAME_FIRST.match(inner)
-    if first and (names is None or first.group(1) in names) and first.group(1) not in ("true", "false", "null"):
+    if first and (names is None or knownName(first.group(1), names)) and first.group(1) not in ("true", "false", "null"):
         arguments = argumentsOf(inner[first.end():].strip().rstrip(")").strip())
         if arguments is not None:
             return [{"id": newCallId(), "name": first.group(1), "arguments": arguments}]
@@ -215,7 +262,8 @@ def readLooseBody(body, names):
     try:
         return callsOf(readLoose(inner), names, body)
     except ValueError as error:
-        problem = BAD_JSON.format(error=describeJsonError(error))
+        seen = [found for found in namesIn(body) if names is None or knownName(found, names)]
+        problem = BAD_JSON.format(error=describeJsonError(error), name=seen[0] if seen else "<the tool>")
     try:
         name, arguments = readLooseCall(inner)
     except ValueError:
@@ -240,12 +288,6 @@ def readBody(text, start, names):
     return readLooseBody(body, names), position
 
 
-# What a model wrote while it thought is not what it asks for: a call inside <think>...</think> is not a call.
-def outsideThinking(text, pattern):
-    hidden = [match.span() for match in THINKING.finditer(text)]
-    return [match for match in pattern.finditer(text) if not any(start <= match.start() < end for start, end in hidden)]
-
-
 # <tool_call>...</tool_call>, and the tags like it (<tool_calls>, <function_call>, <|tool_call|>, [TOOL_CALLS]), closed or not.
 def readTagged(text, names):
     calls, kept, position = [], [], 0
@@ -260,57 +302,6 @@ def readTagged(text, names):
             break
     kept.append(text[position:])
     return (calls, "".join(kept)) if calls else ([], text)
-
-
-# The value of a parameter written as text: the schema of the tool says if it is a text, or JSON (a number, a list...).
-def parameterValue(raw, kind):
-    raw = raw[1:] if raw.startswith("\n") else raw
-    raw = raw[:-1] if raw.endswith("\n") else raw
-    if kind == "string":
-        return raw
-    try:
-        value = parseJson(raw)
-    except ValueError:
-        return raw
-    return raw if isinstance(value, str) or (kind is None and isinstance(value, (int, float)) and not isinstance(value, bool)) else value
-
-
-# [(the name of a parameter, its text)]: each one ends at its closing tag, and one that is not closed is not a parameter.
-def parametersOf(body):
-    found, position = [], 0
-    while True:
-        start = PARAMETER_START.search(body, position)
-        end = PARAMETER_END.search(body, start.end()) if start else None
-        if end is None:
-            return found
-        found.append((start.group(1), body[start.end():end.start()]))
-        position = end.end()
-
-
-# <function=name>{...}</function> (Llama, Functionary) and <invoke name="..."><parameter name="...">...</parameter></invoke>.
-def readFunctionTags(text, names):
-    calls, spans = [], []
-    for match in outsideThinking(text, FUNCTION_TAG):
-        name, body = match.group(1), match.group(2).strip()
-        arguments = argumentsOf(unfence(body))
-        problem = "" if arguments is not None else BAD_ARGUMENTS.format(name=name, kind="what you wrote")
-        calls.append(badCall(body, problem, names, name) if problem else {"id": newCallId(), "name": name, "arguments": arguments})
-        spans.append(match.span())
-    for match in outsideThinking(text, INVOKE_TAG):
-        name, properties = match.group(1), (names or {}).get(match.group(1)) or {}
-        arguments = {key: parameterValue(raw, (properties.get(key) or {}).get("type")) for key, raw in parametersOf(match.group(2))}
-        calls.append({"id": newCallId(), "name": name, "arguments": arguments})
-        spans.append(match.span())
-    return (calls, INVOKE_WRAP.sub("", cutSpans(text, spans)).strip()) if calls else ([], text)
-
-
-def cutSpans(text, spans):
-    kept, position = [], 0
-    for start, end in sorted(spans):
-        if start >= position:
-            kept.append(text[position:start])
-            position = end
-    return "".join(kept + [text[position:]])
 
 
 def isCall(item, names):
@@ -341,7 +332,8 @@ def bareCalls(inner, names):
 
 
 # Calls among the words of an answer ("I will read the file. {...}"), for a model that has tools: a code fence that holds only calls, JSON at
-# the start of a line that names one of its tools, and one of its tools followed by its arguments (name {...}, Action: name / Action Input: {...}).
+# the start of a line that names one of its tools, and one of its tools followed by its arguments (name {...}, Action: name / Action Input: {...},
+# >>>name then {...} on the next line, functions.name:0 {...}).
 def readAmongWords(text, names):
     found = []
     for match in outsideThinking(text, FENCE)[:TRIES]:
@@ -352,8 +344,8 @@ def readAmongWords(text, names):
         if values and all(isCall(item, names) for item in values):
             found.append((match.start(), end, [callOf(item, names, text[match.start():end]) for item in values]))
     alternation = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
-    named = re.compile(rf"^[ \t]*(?:Action[ \t]*:[ \t]*)?({alternation})[ \t]*(?:\r?\n[ \t]*(?:Action[ _]Input|Input|Arguments)[ \t]*:)?[ \t:=(]*(?=\{{)",
-                       re.MULTILINE | re.IGNORECASE)
+    named = re.compile(rf"(?:^|(?<=[}}\]]))[ \t]*(?:>>>[ \t]*|Action[ \t]*:[ \t]*)?(?:functions\.)?({alternation})(?::\d+)?[ \t]*"
+                       rf"(?:\r?\n[ \t]*(?:(?:Action[ _]Input|Input|Arguments)[ \t]*:)?)?[ \t:=(]*(?=\{{)", re.MULTILINE | re.IGNORECASE)
     for match in outsideThinking(text, named)[:TRIES]:
         try:
             value, end = decodeAt(text, match.end())
@@ -380,16 +372,26 @@ def readBare(text, names):
     return readAmongWords(text, names) if names else ([], text)
 
 
+# The words of an answer around its calls, as the user reads them: without the tags of the calls, the markup of the channels and the thinking.
+def tidyRest(text):
+    return answerText(WRAPPERS.sub("", CLOSE_TAG.sub("", text))).strip()
+
+
 # The calls a model wrote in its text, and the text without them. tools: the tools it was given ([]: it has none now, so only a call written
-# with tags counts, and it is not run; None: nobody said, and any JSON that names something is a call). A leader can also write a change of
-# its swarm, or what to keep in the long-term memory, as a block (leader_parser.py, mission_memory.py): they are read as calls of its leader
-# tools, when it has them.
+# with tags or the markup of a family counts, and it is not run; None: nobody said, and any JSON that names something is a call). The markup
+# of the families is read first; JSON is read without the markers that only frame it. A text without any call comes back as it was. A leader
+# can also write a change of its swarm, or what to keep in the long-term memory, as a block (leader_parser.py, mission_memory.py): they are read
+# as calls of its leader tools, when it has them.
 def readToolCalls(text, tools=None):
     text, names = str(text or ""), knownTools(tools)
-    for reader in (readTagged, readFunctionTags, readBare):
-        calls, rest = reader(text, names)
-        if calls:
-            return calls, CLOSE_TAG.sub("", rest).strip()
+    calls, rest = readFamilyCalls(text, names)
+    plain = CALL_MARKERS.sub("", THINKING.sub("", rest))
+    for reader in (readTagged, readBare):
+        found, left = reader(plain, names)
+        if found:
+            return calls + found, tidyRest(left)
+    if calls:
+        return calls, tidyRest(rest)
     return readLeaderBlocks(text, set(names or ()))
 
 
@@ -400,9 +402,9 @@ def readCutCalls(text, tools=None):
     calls, rest = readToolCalls(text, tools)
     if calls and not any(call.get("problem") for call in calls):
         return calls, rest
-    if not calls and not STARTED_CALL.match(text):
+    if not calls and not STARTED_CALL.match(THINKING.sub("", text)):
         return calls, rest
-    named = CALL_NAME.findall(text)
+    named = namesIn(text)
     good = [call for call in calls if not call.get("problem")]
     return [*good, {"id": newCallId(), "name": named[-1] if named else "unknown", "arguments": {}}], ""
 
@@ -430,7 +432,7 @@ def apiCall(callId, name, raw):
             return {**call, "problem": BAD_API_JSON}
     if raw is None or raw == "" or isinstance(raw, dict):
         return {**call, "arguments": raw or {}}
-    return {**call, "problem": BAD_ARGUMENTS.format(name=name, kind=KINDS.get(type(raw), "that"))}
+    return {**call, "problem": badArguments(name, raw, None), "loose": raw}
 
 
 # What an adapter gave as the calls of a step, whatever it gave: every call has an id, the name of a tool and its arguments as an object, or it
@@ -448,7 +450,8 @@ def tidyCalls(calls):
         if not named:
             call.setdefault("problem", NO_NAME)
         elif arguments is None:
-            call.setdefault("problem", BAD_ARGUMENTS.format(name=call["name"], kind=KINDS.get(type(call.get("arguments")), "that")))
+            call.setdefault("problem", badArguments(call["name"], call.get("arguments"), None))
+            call.setdefault("loose", call.get("arguments"))
         call["arguments"] = arguments or {}
         tidy.append(call)
     return tidy

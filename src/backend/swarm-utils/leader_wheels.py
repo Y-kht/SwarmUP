@@ -10,6 +10,7 @@ import threading
 import agent_prompts as prompts
 from harness_utils import ARCHITECT_NAME
 from loose_json import readReply
+from reply_words import byNames
 from project_identity import projectFor
 from user_settings import currentSetting
 from wheel_store import catalogFor, readCatalog, realName
@@ -118,7 +119,7 @@ def withoutChoice(swarm):
 # What the leader answered: {agent: [wheels]}, with agents it was asked about and wheels of the project.
 def checkGiven(draft, names, project):
     try:
-        given = readReply(draft)
+        given = byNames(readReply(draft), names)
     except ValueError:
         return f"Reply only with JSON like {prompts.LEADER_WHEELS_EXAMPLE}"
     unknown = [name for name in given if name not in names]
@@ -141,7 +142,7 @@ def askLeaderForWheels(swarm, names):
         draft = None
     if draft is None or not swarm.active or swarm.stopped:
         return {}
-    given = readReply(draft)
+    given = byNames(readReply(draft), names)
     for name in names:
         member = swarm.members.get(name)
         if member is None:

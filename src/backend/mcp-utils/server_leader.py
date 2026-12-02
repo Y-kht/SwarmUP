@@ -9,15 +9,18 @@
 #   or with give_wheels while the swarm works, after it found them with find_wheels.
 # What the leader is doing now is its desk (LeaderDesk), on its loop: the catalog of what it can choose, and the manager of the running swarm.
 import json
+import re
 from pathlib import Path
 
 from leader_wheels import findWheels, giveWheels, projectOfFolder
 from mcp_kit import ServerSpec, ToolProblem, ToolSpec
+from reply_words import nameOf
 
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 TEXT = {"type": "string"}
 WHY = {"type": "string", "description": "One or two sentences for the user that say how this change helps the mission."}
+AGENT_NAME = {"type": "string", "description": "The name of an agent of the swarm, as the team shows it."}
 MODEL = {"type": "string", "description": "A model of the list of models, exactly as it is written there."}
 BITS = {"type": "integer", "enum": [16, 8, 4], "description": "For a local model: 8 or 4 compresses it to half or a quarter of its memory."}
 AGENT_FIELDS = {"name": {"type": "string", "description": "One word that starts with a letter, like Writer."},
@@ -78,8 +81,16 @@ def proposeSwarm(work, agents, why=""):
     return "Your swarm passed the checks of SwarmUP. It is shown to the user when you end your turn: end it now, with at most three sentences for the user about the swarm."
 
 
+# The agent a leader names, in another case or form too ("writer" for Writer), when one agent of its swarm only is so (reply_words.nameOf).
+def agentNamed(work, name):
+    team = getattr(work.loop, "team", None)
+    return nameOf(str(name).strip(), list(getattr(team, "members", None) or [])) if name is not None else name
+
+
 def proposeChange(action):
     def run(work, **arguments):
+        if action != "add" and "name" in arguments:
+            arguments["name"] = agentNamed(work, arguments["name"])
         problems, outcome = work.loop.leaderDesk.manager.propose({"action": action, "data": arguments}, work.propose)
         if problems:
             raise ToolProblem(" ".join(problems))
@@ -98,15 +109,18 @@ def findTheWheels(work, query=""):
 
 
 def giveTheWheels(work, agent, wheels, why=""):
+    agent = agentNamed(work, agent)
     try:
-        names = giveWheels(work.loop.team, str(agent).strip(), wheels, why)
+        names = giveWheels(work.loop.team, agent, wheels, why)
     except ValueError as problem:
         raise ToolProblem(str(problem)) from None
     return f"{agent} now has the wheels {', '.join(names)}, from its next step." if names else f"{agent} has no wheel now."
 
 
+# A file named without its place or its .md (@long-term/STYLE.md, STYLE) is the file of the long-term memory a leader means.
 def keepLongTerm(work, file, text, mode="append"):
-    relative = Path(str(file).strip()).as_posix()
+    relative = re.sub(r"^@?long-term/", "", Path(str(file).strip().strip("`'\"")).as_posix())
+    relative = relative if Path(relative).suffix else f"{relative}.md"
     if not relative.lower().endswith(".md") or relative.startswith(("/", "..")) or ".." in Path(relative).parts:
         raise ToolProblem("The long-term memory only holds .md files inside its folder, like USER_PREFERENCES.md.")
     work.loop.session.memory.write(work.loop.name, relative, str(text).strip() + "\n", long=True, append=mode != "replace")
@@ -116,25 +130,28 @@ def keepLongTerm(work, file, text, mode="append"):
 TOOLS = [
     ToolSpec("propose_swarm", "Propose the whole swarm for the mission: its agents, their tasks, models and settings, and who waits for whom. SwarmUP checks it, "
              "tells you what to correct, and shows it to the user when you end your turn. Only the user can approve it.",
-             {"agents": {"type": "array", "items": AGENT, "minItems": 1}, "why": TEXT}, ["agents"], run=proposeSwarm, readOnly=True, when=building),
+             {"agents": {"type": "array", "items": AGENT, "minItems": 1, "description": "Every agent of the swarm, the leader first."},
+              "why": {"type": "string", "description": "In a sentence or two for the user, why this swarm fits the mission."}}, ["agents"], run=proposeSwarm, readOnly=True, when=building),
     ToolSpec("add_agent", "Propose to add one agent while the swarm works. SwarmUP checks it and shows it to the user at once, with your reason; the result tells "
              "what the user decided.", AGENT_FIELDS, ["name", "model", "why"], run=proposeChange("add"), readOnly=True, when=managing, timeout=300),
     ToolSpec("remove_agent", "Propose to remove one agent while the swarm works: it stops, what it left half done is put back, and its model frees its memory. "
-             "The user decides at once; the result tells what they decided.", {"name": TEXT, "why": WHY}, ["name", "why"],
+             "The user decides at once; the result tells what they decided.", {"name": AGENT_NAME, "why": WHY}, ["name", "why"],
              run=proposeChange("remove"), readOnly=True, when=managing, timeout=300),
     ToolSpec("change_model", "Propose another model for an agent that has not started yet. The user decides at once; the result tells what they decided.",
-             {"name": TEXT, "model": MODEL, "bits": BITS, "why": WHY}, ["name", "model", "why"], run=proposeChange("model"), readOnly=True, when=managing, timeout=300),
+             {"name": AGENT_NAME, "model": MODEL, "bits": BITS, "why": WHY}, ["name", "model", "why"], run=proposeChange("model"), readOnly=True, when=managing, timeout=300),
     ToolSpec("keep_long_term", "Keep in the long-term memory what the next swarms of this user should know: their preferences, styles, repeated requests and "
              "important notes. Never a password, a key or a detail of this mission only. mode append adds at the end of the file, replace writes it again. "
              "The user is told of each change.",
-             {"file": {"type": "string", "description": "A file with a clear name in capitals, like USER_PREFERENCES.md or STYLE.md."}, "text": TEXT,
-              "mode": {"type": "string", "enum": ["append", "replace"]}}, ["file", "text"], run=keepLongTerm, readOnly=True, when=keeping),
+             {"file": {"type": "string", "description": "A file with a clear name in capitals, like USER_PREFERENCES.md or STYLE.md."},
+              "text": {"type": "string", "description": "What to keep, in short lines."},
+              "mode": {"type": "string", "enum": ["append", "replace"], "description": "append (the default) adds the text at the end of the file; replace writes the whole file again."}},
+             ["file", "text"], run=keepLongTerm, readOnly=True, when=keeping),
     ToolSpec("find_wheels", "Find the wheels of this project about some words: scripts the architect wrote from what agents repeated, each doing in one call "
              "steps that took many. Give an agent only the wheels its task needs. It changes nothing.", {"query": {"type": "string", "description": "Words of the work."}},
              [], run=findTheWheels, readOnly=True, idempotent=True, when=forLeader),
     ToolSpec("give_wheels", "Give an agent of the running swarm the wheels its task needs (they replace the ones it had; an empty list takes them away). It "
              "gets them as tools from its next step, and is told. The user approves each new version of a wheel the first time it runs.",
-             {"agent": TEXT, "wheels": {"type": "array", "items": TEXT, "description": "The names of the wheels."}, "why": WHY}, ["agent", "wheels"],
+             {"agent": AGENT_NAME, "wheels": {"type": "array", "items": TEXT, "description": "The names of the wheels."}, "why": WHY}, ["agent", "wheels"],
              run=giveTheWheels, readOnly=True, when=leading),
 ]
 

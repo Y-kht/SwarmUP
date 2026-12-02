@@ -335,10 +335,9 @@ class Conversation:
                     live.end()
                 reply = reply if isinstance(reply, dict) else {"text": reply}
                 reply["text"] = text = str(reply.get("text") or "")
-                # Whatever the adapter gave, the calls are calls from here on (call_reader.tidyCalls), under the names of the tools the model meant.
-                calls = tidyCalls(reply.get("calls"))
-                for call in calls:
-                    call["name"] = link.nameOf(call["name"], readOnly)
+                # Whatever the adapter gave, the calls are calls from here on (call_reader.tidyCalls), under the names of the tools the model meant,
+                # with the arguments it wrote without their names fitted to its tools (AgentLink.settle).
+                calls = [link.settle(call, readOnly) for call in tidyCalls(reply.get("calls"))]
                 loop.note("step", own=self.own, n=step + 1, text=clipText(text, 2000, 1000), length=len(text), cut=bool(reply.get("cut")),
                           seconds=round(time.time() - started, 3), tokens=tokensSince(loop, mark),
                           calls=[{"id": call.get("id"), "name": call.get("name"), "args": clipArguments(call.get("arguments"))} for call in calls])

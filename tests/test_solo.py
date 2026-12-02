@@ -104,8 +104,10 @@ class CommandTests(unittest.TestCase):
 
     def testTheListOfTheToolsEndsEachLineWithOneFullStop(self):
         tools = [{"name": "transfer__list_clips", "description": "List your clipboards.", "parameters": {"properties": {}}},
-                 {"name": "files__read_file", "description": "Read a file. It changes nothing.", "parameters": {"properties": {"path": {}}}}]
-        self.assertEqual(describeCommands(tools), "/transfer__list_clips   List your clipboards.\n/files__read_file path=...  Read a file.")
+                 {"name": "files__read_file", "description": "Read a file. It changes nothing.", "parameters": {"properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "x": {}},
+                                                                                                                "required": ["path"]}}]
+        # Each argument says its kind, and * marks the ones the tool needs.
+        self.assertEqual(describeCommands(tools), "/transfer__list_clips   List your clipboards.\n/files__read_file path=<text>* start_line=<whole number> x=<value>  Read a file.")
 
     # The card of a wheel can be allowed for good (forever): the model is told so, only for a wheel.
     def testTheCardOfAWheelTellsThatItsVersionCanBeAllowedForGood(self):
@@ -306,6 +308,15 @@ class DeskTests(unittest.TestCase):
         self.assertIn("You have no tool fly now. Your tools: files__read_file.", reply["message"])
         self.assertIsNotNone(self.desk.turn)
         self.desk.handle({"op": "call", "name": "files__read_file", "arguments": {"path": "a"}, "seconds": 0.05})
+        thread.join(2)
+        self.assertEqual(self.replies, [{"call": {"name": "files__read_file", "arguments": {"path": "a"}}}])
+
+    # A tool named in another form is the tool the model meant, as for every agent; a name close to a tool says which one.
+    def testAToolNamedInAnotherFormIsTheToolTheModelMeant(self):
+        thread = self.turn(tools=("files__read_file", "files__write_file"))
+        reply = self.desk.handle({"op": "call", "name": "files__reed_file", "seconds": 0.05})
+        self.assertIn("You have no tool files__reed_file now. Did you mean files__read_file?", reply["message"])
+        self.desk.handle({"op": "call", "name": "read_file", "arguments": {"path": "a"}, "seconds": 0.05})
         thread.join(2)
         self.assertEqual(self.replies, [{"call": {"name": "files__read_file", "arguments": {"path": "a"}}}])
 

@@ -24,10 +24,12 @@ from mcp_gateway import Gateway, builtinServers
 from base_loop import Loop
 from checking_loops import WorkerLoop
 from harness_utils import SwarmStopped
+from call_formats import answerText
 from call_reader import BAD_LIMIT, apiCall, readCutCalls, tidyCalls
 from model_clients import ApiModel, LocalModel, claudeMessages, localMessages, openAiMessages, readToolCalls
 from model_support import ModelError
 from swarm_harness import Swarm
+from tool_guide import textToolsPrompt
 from writing_loops import AuthorLoop
 
 
@@ -126,8 +128,9 @@ class ToolboxTests(ConversationTestCase):
         text, error = box.run("read_file", {"path": "notes/ideas.md", "start_line": 2, "line_count": 1})
         self.assertIn("     2\tHoney is sweet\n[Lines 2 to 2 of 3. Read on with start_line=3.]", text)
         self.assertEqual(box.run("read_file", {"path": "../secret"})[1], True)
-        self.assertEqual(box.run("read_file", {})[0], "Not done: files__read_file needs path.")
-        self.assertEqual(box.run("read_file", {"path": ["notes"]})[0], "Not done: path must be a string.")
+        self.assertEqual(box.run("read_file", {})[0], "Not done: files__read_file needs path (text: A path in your folder, or in @temp/, @memory/ or @long-term/.).")
+        self.assertEqual(box.run("read_file", {"path": ["notes", "more"]})[0], 'Not done: path must be a text, not ["notes", "more"].')
+        self.assertIn("notes is a folder", box.run("read_file", {"path": ["notes"]})[0])
         self.assertIn("there is no tool fly for you now", box.run("fly", {})[0])
 
     # What a model means is clear, and its form is not: the name with another separator, a key in another case, a number as text, null for nothing.
@@ -138,9 +141,57 @@ class ToolboxTests(ConversationTestCase):
             self.assertFalse(error, f"{name}: {text}")
         self.assertIn("     2\tHoney is sweet\n[Lines 2 to 2 of 3.", text)
         self.assertFalse(box.link.call("files__read_file", {"path": "notes/ideas.md", "start_line": None, "line_count": ""})[1])
-        self.assertEqual(box.link.call("files__read_file", None)[0], "Not done: files__read_file needs path.")
+        self.assertEqual(box.link.call("files__read_file", None)[0], "Not done: files__read_file needs path (text: A path in your folder, or in @temp/, @memory/ or @long-term/.).")
         self.assertIn("there is no tool file__read for you now", box.link.call("file__read", {"path": "notes/ideas.md"})[0])
         self.assertIn("there is no tool None for you now", box.link.call(None, {})[0])
+
+    # Values a model wrote without their names are fitted to the tool before the conversation keeps the call: a text alone is the argument the tool
+    # needs, and read_file("a.md", 2) gives its arguments in their order. What cannot fit keeps its problem.
+    def testArgumentsWrittenWithoutTheirNamesAreFittedToTheTool(self):
+        box = Box(self.chatLoop([]))
+        settled = box.link.settle({"id": "c1", "name": "read_file", "arguments": {}, "loose": "notes/ideas.md", "problem": "x"})
+        self.assertEqual(settled, {"id": "c1", "name": "files__read_file", "arguments": {"path": "notes/ideas.md"}})
+        settled = box.link.settle({"id": "c2", "name": "files__read_file", "arguments": {"line_count": 1}, "positional": ["notes/ideas.md", 2], "problem": "x"})
+        self.assertEqual(settled["arguments"], {"path": "notes/ideas.md", "start_line": 2, "line_count": 1})
+        self.assertEqual(box.link.call(settled["name"], settled["arguments"])[0].splitlines()[1], "     2\tHoney is sweet")
+        kept = box.link.settle({"id": "c3", "name": "files__edit_file", "arguments": {}, "loose": "a.md", "problem": "the arguments..."})
+        self.assertEqual((kept["problem"], "loose" in kept), ("the arguments...", False))
+        self.assertEqual(box.link.settle({"id": "c4", "name": "no_such_tool", "arguments": {}, "loose": "a", "problem": "p"})["problem"], "p")
+        self.assertIn("Did you mean files__read_file?", box.link.call("files__reed_file", {"path": "a"})[0])
+
+    # A path that starts with / and is not in the folder is a path from the folder itself: small models write the root of their folder so.
+    def testAPathFromTheRootOfTheFolderIsAPathOfTheFolder(self):
+        box = Box(self.chatLoop([]))
+        text, error = box.run("read_file", {"path": "/notes/ideas.md"})
+        self.assertFalse(error, text)
+        self.assertIn("Honey is sweet", text)
+        self.assertFalse(box.run("write_file", {"path": "/made.md", "content": "x"})[1])
+        self.assertEqual((self.work / "made.md").read_text(encoding="utf-8"), "x")
+        self.assertFalse(box.run("read_file", {"path": str(self.work / "notes" / "ideas.md")})[1])
+        self.assertFalse(box.run("read_file", {"path": "/notes/ideas.md"})[1])
+        self.assertIn("is outside the folder", box.run("read_file", {"path": "/elsewhere/x.md"})[0])
+
+    # An edit is made where the model meant it when one passage only can be meant: the numbers files__read_file shows, other line ends, and tabs
+    # for spaces are set aside, and the model is told. Otherwise it is shown the closest passage, with the numbers of its lines.
+    def testAnEditFindsThePassageTheModelMeant(self):
+        box = Box(self.chatLoop([]))
+        code = self.work / "calc.py"
+        code.write_text("def add(a, b):\n    return a - b\n\n\ndef mul(a, b):\n    return a + b\n", encoding="utf-8")
+        box.run("read_file", {"path": "calc.py"})
+        text, error = box.run("edit_file", {"path": "calc.py", "old_text": "def add(a, b):\n\treturn a - b\n", "new_text": "def add(a, b):\n\treturn a + b\n"})
+        self.assertFalse(error, text)
+        self.assertIn("its spaces and tabs were set aside", text)
+        self.assertEqual(code.read_text(encoding="utf-8"), "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a + b\n")
+        text, error = box.run("edit_file", {"path": "calc.py", "old_text": "     6\t    return a + b", "new_text": "     6\t    return a * b"})
+        self.assertEqual((error, code.read_text(encoding="utf-8").splitlines()[5]), (False, "    return a * b"), text)
+        text, error = box.run("edit_file", {"path": "calc.py", "old_text": "def add(a, b):\n    retrun a + b", "new_text": "x"})
+        self.assertTrue(error)
+        self.assertIn("The closest passage is at line 1:\n     1\tdef add(a, b):\n     2\t    return a + b", text)
+        crlf = self.work / "notes.txt"
+        crlf.write_bytes(b"one\r\ntwo\r\n")
+        box.run("read_file", {"path": "notes.txt"})
+        self.assertFalse(box.run("edit_file", {"path": "notes.txt", "old_text": "one\ntwo", "new_text": "1\n2"})[1])
+        self.assertEqual(crlf.read_bytes(), b"1\r\n2\r\n")
 
     def testEveryChangeAsksTheUserAndCanBePutBack(self):
         loop = self.chatLoop([])
@@ -242,7 +293,8 @@ class ConversationTests(ConversationTestCase):
         self.assertIn("     2\tHoney is sweet", results[0]["content"])
         self.assertEqual([message["error"] for message in results], [False, True, True])
         self.assertIn("does not name a tool", results[1]["content"])
-        self.assertIn("must be a JSON object", results[2]["content"])
+        # Values written without their names are the arguments the tool needs, when only one fit is possible: ["x"] is the path x.
+        self.assertIn("There is no folder x", results[2]["content"])
         self.assertEqual(self.chatLoop(["Only words"]).askAgent("Work."), "Only words")
         self.assertEqual(self.chatLoop([{"calls": "none"}]).askAgent("Work."), "")
 
@@ -677,6 +729,98 @@ class ClientTests(unittest.TestCase):
                      f"[{good}, {good}]", f"{good}; {good}"):
             self.assertEqual(self.read(form), ([("files__read_file", {"path": "a.md"})] * 2, [], ""), form)
 
+    # Each family writes its calls in the markup it learned (call_formats.py): Qwen3.5, Qwen3-Coder and Nemotron with XML parameters, GLM with
+    # arg_key, Gemma 4 with its own grammar, gpt-oss in its channels, Kimi and DeepSeek with their special tokens, Mistral with [ARGS], Phi-4-mini
+    # with functools, Llama with its python tag. The words around them are the answer, without the markup.
+    def testACallIsReadInTheMarkupOfEachFamily(self):
+        forms = {"qwen3.5": "<tool_call>\n<function=files__read_file>\n<parameter=path>\na.md\n</parameter>\n</function>\n</tool_call>",
+                 "qwen3": "<function=files__read_file>\n<parameter=path>\na.md\n</parameter>\n</function>", "function name": '<function name="files__read_file"><parameter name="path">a.md</parameter></function>',
+                 "seed": "<seed:tool_call>\n<function=files__read_file>\n<parameter=path>a.md</parameter>\n</function>\n</seed:tool_call>",
+                 "glm": "<tool_call>files__read_file\n<arg_key>path</arg_key>\n<arg_value>a.md</arg_value>\n</tool_call>", "gemma 4": '<|tool_call>call:files__read_file{path:<|"|>a.md<|"|>}<tool_call|>',
+                 "functiongemma": "<start_function_call>call:files__read_file{path:<escape>a.md<escape>}<end_function_call>",
+                 "gpt-oss": '<|channel|>analysis<|message|>I need it.<|end|><|start|>assistant<|channel|>commentary to=functions.files__read_file <|constrain|>json<|message|>{"path":"a.md"}<|call|>',
+                 "gpt-oss to first": '<|start|>assistant to=functions.files__read_file<|channel|>commentary json<|message|>{"path":"a.md"}<|call|>',
+                 "kimi": '<|tool_calls_section_begin|><|tool_call_begin|>functions.files__read_file:0<|tool_call_argument_begin|>{"path": "a.md"}<|tool_call_end|><|tool_calls_section_end|>',
+                 "deepseek v3": '<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>files__read_file\n```json\n{"path": "a.md"}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>',
+                 "deepseek v3.1": '<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>files__read_file<｜tool▁sep｜>{"path": "a.md"}<｜tool▁call▁end｜><｜tool▁calls▁end｜>',
+                 "deepseek dsml": '<｜DSML｜function_calls>\n<｜DSML｜invoke name="files__read_file">\n<｜DSML｜parameter name="path" string="true">a.md</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>',
+                 "minimax": '<minimax:tool_call>\n<invoke name="files__read_file">\n<parameter name="path">a.md</parameter>\n</invoke>\n</minimax:tool_call>',
+                 "mistral": '[TOOL_CALLS]files__read_file[ARGS]{"path": "a.md"}', "mistral id": '[TOOL_CALLS]files__read_file[CALL_ID]a1b2c3d4e[ARGS]{"path": "a.md"}',
+                 "phi-4-mini": 'functools[{"name": "files__read_file", "arguments": {"path": "a.md"}}]', "llama": '<|python_tag|>{"name": "files__read_file", "parameters": {"path": "a.md"}}<|eom_id|>',
+                 "named tags": '<tool_call><name>files__read_file</name><arguments>{"path": "a.md"}</arguments></tool_call>', "functionary": '>>>files__read_file\n{"path": "a.md"}',
+                 "chatglm": 'files__read_file\n{"path": "a.md"}', "kimi without its tokens": 'functions.files__read_file:0 {"path": "a.md"}',
+                 "gemma without its tokens": "call:files__read_file{path:a.md}"}
+        for family, form in forms.items():
+            self.assertEqual(self.read(form), ([("files__read_file", {"path": "a.md"})], [], ""), family)
+        # Without its special tokens, gpt-oss runs its channels together: the call is still read.
+        self.assertEqual(self.read('analysisI need it.assistantcommentary to=functions.files__read_file json{"path":"a.md"}')[:2], ([("files__read_file", {"path": "a.md"})], []))
+        two = [("files__read_file", {"path": "a.md", "start_line": 3}), ("files__write_file", {"path": "b.md", "content": "x"})]
+        many = {"qwen3.5": "<tool_call>\n<function=files__read_file>\n<parameter=path>\na.md\n</parameter>\n<parameter=start_line>\n3\n</parameter>\n</function>\n</tool_call>\n"
+                           "<tool_call>\n<function=files__write_file>\n<parameter=path>\nb.md\n</parameter>\n<parameter=content>\nx\n</parameter>\n</function>\n</tool_call>",
+                "glm": "<tool_call>files__read_file<arg_key>path</arg_key><arg_value>a.md</arg_value><arg_key>start_line</arg_key><arg_value>3</arg_value></tool_call>"
+                       "<tool_call>files__write_file<arg_key>path</arg_key><arg_value>b.md</arg_value><arg_key>content</arg_key><arg_value>x</arg_value></tool_call>",
+                "gemma 4": '<|tool_call>call:files__read_file{path:<|"|>a.md<|"|>,start_line:3}<tool_call|><|tool_call>call:files__write_file{path:<|"|>b.md<|"|>,content:<|"|>x<|"|>}<tool_call|>',
+                "mistral": '[TOOL_CALLS]files__read_file[ARGS]{"path": "a.md", "start_line": 3}[TOOL_CALLS]files__write_file[ARGS]{"path": "b.md", "content": "x"}',
+                "olmo": '<function_calls>\nfiles__read_file(path="a.md", start_line=3)\nfiles__write_file(path="b.md", content="x")\n</function_calls>',
+                "mistral without its tokens": 'files__read_file{"path": "a.md", "start_line": 3}files__write_file{"path": "b.md", "content": "x"}'}
+        for family, form in many.items():
+            self.assertEqual(self.read(form), (two, [], ""), family)
+        self.assertEqual(self.read("I read it first.\n<function=files__read_file>\n<parameter=path>\na.md\n</parameter>\n</function>"), ([("files__read_file", {"path": "a.md"})], [], "I read it first."))
+        # A tag named after the tool, with JSON or a tag for each argument in it (Gemma 3 4B, real runs). A tag that holds nothing to read is words.
+        for form in ('<files__read_file>{"path": "a.md"}</files__read_file>', '[Message from Helper]\n<files__read_file>{"path": "a.md"}<end_of_turn>',
+                     "<files__read_file><path>a.md</path></files__read_file>", '<read_file>{"name": "files__read_file", "arguments": {"path": "a.md"}}</read_file>'):
+            self.assertEqual(self.read(form)[:2], ([("files__read_file", {"path": "a.md"})], []), form)
+        self.assertEqual(readToolCalls("I used <files__read_file> to read it.", self.TOOLS), ([], "I used <files__read_file> to read it."))
+
+    # In XML parameters a text is written as it is: quotes, backslashes and even the closing tag of a parameter followed by more words stay in it.
+    # A number is read as the schema says, and a parameter whose closing tag was forgotten ends with the call.
+    def testATextInXmlParametersArrivesExactlyAsItWasWritten(self):
+        code = 'def f(x):\n    return "a\\b" + \'</parameter> is text\'\n'
+        form = f"<tool_call>\n<function=files__write_file>\n<parameter=path>\na.py\n</parameter>\n<parameter=content>\n{code}\n</parameter>\n</function>\n</tool_call>"
+        self.assertEqual(self.read(form), ([("files__write_file", {"path": "a.py", "content": code})], [], ""))
+        self.assertEqual(self.read("<tool_call>\n<function=files__read_file>\n<parameter=path>\na.md\n<parameter=start_line>\n3\n</function>")[0], [("files__read_file", {"path": "a.md", "start_line": 3})])
+        self.assertEqual(self.read("<function=files__read_file>\n<parameter=path>\n12\n</parameter>\n</function>")[0], [("files__read_file", {"path": "12"})])
+        # Gemma 3 4B wrote its calls so in a real run: values without their closing tags, each part on its own line.
+        sloppy = "<tool_call>\n<function=files__write_file>\n<parameter=path>b.md\n<parameter=content>\nline one\nline two\n</parameter>\n</function>\n</tool_call>"
+        self.assertEqual(self.read(sloppy), ([("files__write_file", {"path": "b.md", "content": "line one\nline two"})], [], ""))
+        self.assertEqual(self.read("<tool_call>\n<function=files__read_file>\n<parameter=path>a.md\n<parameter=start_line>2\n</tool_call>")[0], [("files__read_file", {"path": "a.md", "start_line": 2})])
+        self.assertEqual(self.read("```tool_call>" + self.GOOD + "</tool_call>"), ([("files__read_file", {"path": "a.md"})], [], ""))
+        cut, rest = readCutCalls("<tool_call>\n<function=files__write_file>\n<parameter=path>\nb.md\n</parameter>\n<parameter=content>\nThe long te", self.TOOLS)
+        self.assertEqual(([call["name"] for call in cut], rest), (["files__write_file"], ""))
+
+    # What a model thinks, in the markup of its family, is not what it asks for, and the answer leaves it out.
+    def testACallInTheThinkingOfAnyFamilyIsNoCall(self):
+        call = '<tool_call>{"name": "files__read_file", "arguments": {"path": "x.md"}}</tool_call>'
+        for thinking in (f"<think>{call}</think>", f"[THINK]{call}[/THINK]", f"<|channel>thought\n{call}<channel|>", f"<seed:think>{call}</seed:think>",
+                         '<|channel|>analysis<|message|>to=functions.files__read_file {"path": "x.md"}<|end|>'):
+            self.assertEqual(self.read(f"{thinking}{self.GOOD}")[0], [("files__read_file", {"path": "a.md"})], thinking)
+            self.assertEqual(answerText(f"{thinking}The answer."), "The answer.", thinking)
+        self.assertEqual(answerText("<|channel|>analysis<|message|>Hmm.<|end|><|start|>assistant<|channel|>final<|message|>The answer.<|return|>"), "The answer.")
+        self.assertEqual(answerText("An answer, as it was. "), "An answer, as it was. ")
+        for prose in ("Send it to=functions, the old way.", "Call me at call:{maybe}", "I will use files__read_file later.", "Write <function> tags."):
+            self.assertEqual(readToolCalls(prose, self.TOOLS), ([], prose), prose)
+
+    # A model that writes its calls in its text is told one form of a call, with one of its own tools and no real value, and each of its tools with its
+    # arguments. The example is a call that SwarmUP reads, and no other tool is named. A second form for long texts was dropped: Gemma 3 4B wrote every
+    # call in it, without closing it (real runs).
+    def testAModelThatWritesItsCallsIsToldTheFormWithItsOwnTools(self):
+        tools = [{"name": "team__send_message", "description": "Send a message.", "parameters": {"type": "object", "properties": {
+                    "to": {"type": "string", "description": "Who reads it."}, "text": {"type": "string"}}, "required": ["to", "text"]}},
+                 {"name": "files__write_file", "description": "Write a file.", "parameters": {"type": "object", "properties": {
+                    "path": {"type": "string"}, "content": {"type": "string"}, "append": {"type": "boolean"}}, "required": ["path", "content"]}},
+                 {"name": "team__read_team", "description": "See the team.", "parameters": {"type": "object", "properties": {}}}]
+        prompt = textToolsPrompt(tools)
+        example = '<tool_call>{"name": "team__send_message", "arguments": {"to": "...", "text": "..."}}</tool_call>'
+        self.assertIn(example, prompt)
+        self.assertIn("team__send_message: Send a message.\n  - to* (text): Who reads it.\n  - text* (text)", prompt)
+        self.assertIn("  - append (true or false)", prompt)
+        self.assertIn("team__read_team: See the team. It takes no argument.", prompt)
+        self.assertNotIn("files__read_file", prompt)
+        self.assertNotIn("<function=", prompt)
+        self.assertEqual([(call["name"], call["arguments"]) for call in readToolCalls(example, tools)[0]], [("team__send_message", {"to": "...", "text": "..."})])
+        self.assertIn('<tool_call>{"name": "team__read_team", "arguments": {}}</tool_call>', textToolsPrompt(tools[2:]))
+        self.assertEqual(textToolsPrompt([]), "")
+
     def testACallAmongTheWordsOfAnAnswerIsReadAndTheWordsStay(self):
         good = self.GOOD
         self.assertEqual(self.read(f"I will read the file.\n{good}")[2], "I will read the file.")
@@ -699,7 +843,7 @@ class ClientTests(unittest.TestCase):
     def testACallThatCannotBeReadSaysWhatToWriteInstead(self):
         good, bad, rest = self.read('<tool_call>{"name": "files__read_file", "arguments": "a.md"}</tool_call>')
         self.assertEqual((good, rest), ([], ""))
-        self.assertIn("the arguments of files__read_file must be a JSON object", bad[0])
+        self.assertIn('the arguments of files__read_file must be an object that names each of them, like {"path": "..."}, not a text', bad[0])
         self.assertIn("does not name a tool", self.read('<tool_call>{"path": "a.md"}</tool_call>')[1][0])
         self.assertIn("does not name a tool", self.read("<tool_call></tool_call>")[1][0])
         self.assertIn("does not name a tool", self.read('<tool_call>{"name": 12, "arguments": {}}</tool_call>')[1][0])
@@ -739,7 +883,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(apiCall("c1", "t", '{"a": 1,}'), {"id": "c1", "name": "t", "arguments": {"a": 1}})
         self.assertEqual([apiCall("c1", "t", raw)["arguments"] for raw in ({"a": 1}, None, "", "null", " ")], [{"a": 1}, {}, {}, {}, {}])
         self.assertIn("not valid JSON", apiCall("c1", "t", '{"a": ')["problem"])
-        self.assertIn("must be a JSON object", apiCall("c1", "t", "[1]")["problem"])
+        self.assertEqual((apiCall("c1", "t", "[1]")["loose"], "must be an object that names each of them" in apiCall("c1", "t", "[1]")["problem"]), ([1], True))
         calls = tidyCalls([{"name": "t", "arguments": None}, {"id": 5, "name": " t ", "arguments": '{"a": 1}'}, {"id": "c3", "name": None}, {"id": "c4", "name": "t", "arguments": [1]}, "junk", None])
         self.assertEqual([(call["name"], call["arguments"], bool(call.get("problem"))) for call in calls], [("t", {}, False), ("t", {"a": 1}, False), ("unknown", {}, True), ("t", {}, True)])
         self.assertTrue(all(isinstance(call["id"], str) and call["id"] for call in calls))
@@ -842,6 +986,55 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(reply["raw"]["openai"]["reasoning_content"], "thinking")
         self.assertEqual(asked[0]["tools"][0], {"type": "function", "function": {"name": "read_file", "description": "Read", "parameters": {"type": "object"}}})
         self.assertTrue(model.canShorten)
+
+    # A local model's text is read with its special tokens, which mark the calls of many families ([TOOL_CALLS] of Mistral, the channels of gpt-oss),
+    # and the answer has none of them, nor the thinking.
+    def testALocalModelIsReadWithItsSpecialTokensAndAnswersWithoutThem(self):
+        class Inputs(dict):
+            def to(self, device):
+                return self
+        class Output:
+            shape = (1, 7)
+            def __getitem__(self, index):
+                return self
+        decoded = []
+        texts = ['[TOOL_CALLS]list_files[ARGS]{}</s>', "<|channel|>analysis<|message|>Think.<|end|><|start|>assistant<|channel|>final<|message|>Done.<|return|>",
+                 "<think>Hmm</think>The answer.<|im_end|><|endoftext|>"]
+        model = LocalModel("x/y")
+        model.model = types.SimpleNamespace(device="cpu", generate=lambda **options: Output())
+        model.torch = types.SimpleNamespace(no_grad=contextlib.nullcontext)
+        model.tokenizer = types.SimpleNamespace(chat_template="{{ tools }}", all_special_tokens=["</s>", "<|im_end|>", "<|endoftext|>"],
+                                                decode=lambda tokens, skip_special_tokens: decoded.append(skip_special_tokens) or texts.pop(0),
+                                                apply_chat_template=lambda messages, **options: Inputs(input_ids=types.SimpleNamespace(shape=(1, 4))))
+        tools = [{"name": "list_files", "description": "List", "parameters": {"type": "object"}}]
+        reply = model.converse("System", [{"role": "user", "content": "Work."}], tools)
+        self.assertEqual(([item["name"] for item in reply["calls"]], reply["text"]), (["list_files"], ""))
+        self.assertEqual(model.converse("System", [{"role": "user", "content": "Work."}], tools)["text"], "Done.")
+        self.assertEqual(model.input("Hi"), "The answer.")
+        self.assertEqual(decoded, [False, False, False])
+
+    # A model whose configuration does not name the token that ends its turn went on after it in a real run (Qwen3.5), wrote a turn of the user with
+    # the result of a tool, and called again: it is stopped at the tokens of its tokenizer that end a turn, and what it wrote of another turn is not read.
+    def testALocalModelStopsAtTheEndOfItsTurn(self):
+        class Inputs(dict):
+            def to(self, device):
+                return self
+        class Output:
+            shape = (1, 7)
+            def __getitem__(self, index):
+                return self
+        options = []
+        model = LocalModel("x/y")
+        model.model = types.SimpleNamespace(device="cpu", generation_config=types.SimpleNamespace(eos_token_id=5), generate=lambda **kwargs: options.append(kwargs) or Output())
+        model.torch = types.SimpleNamespace(no_grad=contextlib.nullcontext)
+        ids = {"<|im_end|>": 7, "<|endoftext|>": 5}
+        model.tokenizer = types.SimpleNamespace(chat_template="{{ tools }}", all_special_tokens=list(ids) + ["<|im_start|>"], convert_tokens_to_ids=ids.get,
+                                                decode=lambda tokens, skip_special_tokens: '<tool_call>{"name": "list_files", "arguments": {}}</tool_call><|im_end|>\n<|im_start|>user\n'
+                                                                                           '<tool_response>made up</tool_response><|im_end|>\n<|im_start|>assistant\n<tool_call>{"name": "list_files", "arguments": {}}</tool_call>',
+                                                apply_chat_template=lambda messages, **kwargs: Inputs(input_ids=types.SimpleNamespace(shape=(1, 4))))
+        reply = model.converse("System", [{"role": "user", "content": "Work."}], [{"name": "list_files", "description": "List", "parameters": {"type": "object"}}])
+        self.assertEqual(([item["name"] for item in reply["calls"]], reply["text"]), (["list_files"], ""))
+        self.assertEqual(options[0]["eos_token_id"], [5, 7])
 
     def testALocalModelUsesTheToolsOfItsTemplateOrWritesThem(self):
         class Inputs(dict):

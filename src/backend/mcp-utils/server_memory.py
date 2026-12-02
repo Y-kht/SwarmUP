@@ -6,7 +6,7 @@ from mcp_kit import PromptSpec, ResourceSpec, ServerSpec, ToolSpec
 from mission_memory import LONG_TERM_INDEX, MISSION_INDEX, describeFile, memoryFiles, readText
 
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 def keepNote(work, note):
@@ -34,7 +34,7 @@ def rulesPrompts(agent):
 
 TOOLS = [
     ToolSpec("keep_note", "Write down something you must not forget for the rest of the mission: a fact you found, a file that matters, a decision. "
-             "Your notes are shown to you with every request, also after a restart.", {"note": {"type": "string"}}, ["note"],
+             "Your notes are shown to you with every request, also after a restart.", {"note": {"type": "string", "description": "What to remember, in a sentence or a few."}}, ["note"],
              run=keepNote, readOnly=True, when=hasSession),
 ]
 

@@ -12,6 +12,7 @@ import re
 import threading
 import weakref
 
+from call_formats import answerText, ownTurn
 from call_reader import apiCall, readCutCalls, readToolCalls  # noqa: F401
 from codex_agent import CodexModel
 from coding_agents import ClaudeCodeModel
@@ -27,7 +28,9 @@ ACCEPTED_ENCODINGS = "gzip, deflate"
 CLAUDE_MAX_TOKENS = 32000
 # A long text in one call of a tool must fit: a review of 3000 words is about 4500 tokens. It only costs time, and only when the model writes that much.
 LOCAL_MAX_TOKENS = 16384
-THINKING_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
+# The tokens that end a turn of a model. Some models do not name theirs in their configuration (Qwen3.5 stops only at <|endoftext|>): they went
+# on after <|im_end|> in a real run, wrote a turn of the user with the result of a tool, and called again. A model stops at those it has.
+END_OF_TURN = ("<|im_end|>", "<|eot_id|>", "<|eom_id|>", "<end_of_turn>", "<turn|>", "<|endoftext|>", "<|end_of_text|>", "</s>", "<|return|>", "<|call|>")
 STREAM_ATTEMPTS = 2
 
 
@@ -210,6 +213,7 @@ class LocalModel:
         self.stopping = threading.Event()
         self.promptTokens = self.written = 0
         self.footprint = None
+        self.specials = (None, None, ())
         LocalModel.models.add(self)
 
     # True while the model holds memory of the GPUs (Swarm.getLoadedVram).
@@ -296,9 +300,10 @@ class LocalModel:
 
     def answer(self, prompt):
         with self.lock:
-            return self.generate([{"role": "user", "content": prompt}])
+            return self.plainAnswer(self.generate([{"role": "user", "content": prompt}]))
 
     # A step of a conversation. The chat template of the model says if it knows tools; otherwise they are written in its system prompt.
+    # The calls are read in the text as the model wrote it, with its special tokens: many families mark their calls with them.
     def dialogue(self, system, messages, tools, onText=None):
         with self.lock:
             self.ensureLoaded()
@@ -306,7 +311,34 @@ class LocalModel:
             text = self.generate(localMessages(system, messages, tools, native), [{"type": "function", "function": item} for item in tools] if native else None, onText)
             cut = self.written >= self.maxNewTokens
         calls, text = readCutCalls(text, tools) if cut else readToolCalls(text, tools)
-        return {"text": text, "calls": calls, "raw": None, "cut": cut}
+        return {"text": self.plainAnswer(text), "calls": calls, "raw": None, "cut": cut}
+
+    # The answer as the user reads it: without the thinking of the model (answerText) and without the special tokens of its tokenizer.
+    def plainAnswer(self, text):
+        pattern = self.specials[1]
+        text = answerText(text)
+        return pattern.sub("", text).strip() if pattern is not None else text
+
+    # The special tokens of the tokenizer (an end of turn, a padding...) as one pattern, made once for each tokenizer.
+    def keepSpecials(self):
+        tokenizer = self.tokenizer
+        if self.specials[0] != id(tokenizer):
+            found = {str(token) for token in getattr(tokenizer, "all_special_tokens", None) or [] if isinstance(token, str)}
+            found |= {str(getattr(token, "content", "")) for token in (getattr(tokenizer, "added_tokens_decoder", None) or {}).values() if getattr(token, "special", False)}
+            found = sorted((token for token in found if token.strip()), key=len, reverse=True)
+            self.specials = (id(tokenizer), re.compile("|".join(re.escape(token) for token in found)) if found else None, tuple(found))
+
+    # The ids of the tokens that end a turn: those of the configuration of the model, and those of END_OF_TURN that its tokenizer has.
+    def stopTokens(self):
+        self.keepSpecials()
+        configured = getattr(getattr(self.model, "generation_config", None), "eos_token_id", None)
+        ids = set(configured if isinstance(configured, (list, tuple)) else [configured] if isinstance(configured, int) else [])
+        convert = getattr(self.tokenizer, "convert_tokens_to_ids", None)
+        for token in END_OF_TURN if callable(convert) else ():
+            if token in self.specials[2]:
+                found = convert(token)
+                ids |= {found} if isinstance(found, int) else set()
+        return sorted(ids)
 
     def ensureLoaded(self):
         if self.model is None:
@@ -320,6 +352,9 @@ class LocalModel:
         inputs = inputs.to(self.model.device)
         start = self.promptTokens = inputs["input_ids"].shape[-1]
         options = {**inputs, "max_new_tokens": self.maxNewTokens, **self.stoppingOptions()}
+        stops = self.stopTokens()
+        if stops:
+            options["eos_token_id"] = stops
         streamer = getattr(self.transformers, "TextIteratorStreamer", None) if onText is not None else None
         with LocalModel.gpus.setdefault(str(self.model.device), threading.Lock()):
             if streamer is None:
@@ -329,8 +364,8 @@ class LocalModel:
                 output = self.generateWhileReading(options, streamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True), onText)
         self.written = output.shape[-1] - start
         recordCall(self.usage, input=start, output=self.written)
-        text = self.tokenizer.decode(output[0][start:], skip_special_tokens=True)
-        return THINKING_PATTERN.sub("", text).split("<think>")[0].strip()
+        self.keepSpecials()
+        return ownTurn(self.tokenizer.decode(output[0][start:], skip_special_tokens=False))
 
     def generateWhileReading(self, options, streamer, onText):
         done = {}

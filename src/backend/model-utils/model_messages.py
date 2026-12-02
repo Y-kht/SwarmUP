@@ -3,7 +3,7 @@
 # are read in call_reader.py.
 import json
 
-import agent_prompts as prompts
+from tool_guide import textToolsPrompt
 
 
 # What went wrong with a call to an API, in words a user understands. The libraries of Anthropic and OpenAI have the same error classes.
@@ -152,7 +152,7 @@ def oneCallEach(messages):
 # A request without tools gets none in its prompt: told how to call tools from an empty list, a small model wrote a call instead of its answer
 # (in a real run, the review of a draft came back empty).
 def localMessages(system, messages, tools, native):
-    described = system if native or not tools else f"{system}\n\n" + prompts.TEXT_TOOLS_PROMPT.format(tools=json.dumps(tools, ensure_ascii=False))
+    described = system if native or not tools else f"{system}\n\n{textToolsPrompt(tools)}".strip()
     chat = [{"role": "system", "content": described}] if described else []
     for message in oneCallEach(messages) if native else messages:
         calls = message.get("calls") or []

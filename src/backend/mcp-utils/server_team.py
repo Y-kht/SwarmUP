@@ -5,7 +5,7 @@ from mcp_kit import ResourceSpec, ServerSpec, ToolSpec
 from mcp_records import describeRecords
 
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 
 def isLeader(agent):
@@ -30,11 +30,14 @@ def teamResources(agent):
 TOOLS = [
     ToolSpec("send_message", "Send a message to another agent of your swarm, to your leader (write leader as to), or to every agent at once (write all "
              "as to). It reads it with its next step. Use it to give them what they need from you, or to ask them something. When you change what you "
-             "told them, send the new version: the older one is marked as replaced.", {"to": {"type": "string"}, "text": {"type": "string"}}, ["to", "text"],
+             "told them, send the new version: the older one is marked as replaced.",
+             {"to": {"type": "string", "description": "The name of an agent of your swarm, leader for your leader, or all for every agent."},
+              "text": {"type": "string", "description": "The message, complete: what they need, or what you ask them."}}, ["to", "text"],
              run=lambda work, to, text: work.loop.team.relay(work.loop.name, to, text), readOnly=True, when=hasTeam),
     ToolSpec("read_team", "See the agents of your swarm: their roles, their tasks, where they stand, and whose result is ready.",
              run=lambda work: work.loop.team.describeTeamFor(work.loop.name), readOnly=True, idempotent=True, when=hasTeam),
-    ToolSpec("read_result", "Read the result of another agent of your swarm that finished.", {"agent": {"type": "string"}}, ["agent"],
+    ToolSpec("read_result", "Read the result of another agent of your swarm that finished.",
+             {"agent": {"type": "string", "description": "The name of the agent, as team__read_team shows it."}}, ["agent"],
              run=lambda work, agent: work.loop.team.resultOf(agent), readOnly=True, idempotent=True, when=hasTeam),
 ]
 

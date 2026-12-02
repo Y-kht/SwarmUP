@@ -39,6 +39,9 @@ from swarm_harness import Swarm
 from swarm_losses import readDecision
 from writing_loops import AuthorLoop, DocumentFormatLoop, LiteratureSurveyLoop
 from general_loop import GeneralLoop, describeWork, isGood, repeats, verdictOf
+from checking_loops import CONFIRMS, plainReport
+from reply_words import byNames, firstWord, isOk, labelValue, onlyWord
+from swarm_team import readWaits
 
 RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>
 <item><title>First &amp; best</title><link>http://x.test/1</link><description><![CDATA[<p>Hello <b>world</b> &amp; all</p>]]></description></item>
@@ -1015,6 +1018,56 @@ class MathCheckTests(LoopTestCase):
         loop.run()
         self.assertIn("Do not check routine arithmetic", loop.agent.prompts[0])
         self.assertNotIn("CALC", loop.agent.prompts[0])
+
+
+# A reply asked in a fixed form is read as the words it says, however a model dresses them, and a word it denies is not said.
+class ReplyWordsTests(unittest.TestCase):
+    def testAVerdictIsReadHoweverItIsWritten(self):
+        good = ("GOOD", "**GOOD**", "Good.", "VERDICT: GOOD", "Verdict — good", "## Verdict\nGOOD", "ASKED:\n- fix calc.py: done\nVERDICT: **GOOD**", "✅ GOOD",
+                "The verdict is GOOD.", "APPROVED", "I read the records.\nGOOD", "1. VERDICT: GOOD")
+        bad = ("Not good: the tests were not run.", "VERDICT:\n1) The tests were not run.", "ASKED:\n- fix: not done\nVERDICT: BAD\n- run the tests",
+               "Verdict reached: the result misses X.")
+        for reply in good:
+            self.assertTrue(isGood(verdictOf(reply)), reply)
+        for reply in bad:
+            self.assertFalse(isGood(verdictOf(reply)), reply)
+        self.assertEqual(verdictOf("ASKED:\n- a: not done\nVERDICT: Not good.\n1) Do a.\n2) Do b."), "1) Do a.\n2) Do b.")
+        self.assertEqual(labelValue("**Verdict** - keep it\nmore", "verdict"), "keep it\nmore")
+        self.assertIsNone(labelValue("The verdicts of the court.", "verdict"))
+
+    def testACheckThatSaysOkIsOk(self):
+        for reply in ("OK", "**OK**", "Ok.", "✅ OK", "OK, it follows them.", "The draft follows all the rules.", "No rules are broken.", "Okay"):
+            self.assertTrue(isOk(reply), reply)
+        for reply in ("The draft breaks rule 2: it is too long.", "It follows all the rules except the length.", "Not OK: rule 3.", "The answer is not OK.", "", "OKAPI",
+                      "Yes, but rule 2 is broken.", "OK, however the title is missing."):
+            self.assertFalse(isOk(reply), reply)
+
+    def testTheWordOfADecisionIsTheOneItSaysAndDoesNotDeny(self):
+        for reply, word in (("CONFIRMED", True), ("**Confirmed**: the step is missing.", True), ("I confirm the gap.", True), ("REJECTED: the proof is right.", False),
+                            ("I cannot confirm this. REJECTED.", False), ("Unsure.", None)):
+            self.assertEqual(firstWord(reply, CONFIRMS), word, reply)
+        choices = {"keep": "keep", "remove": "remove"}
+        self.assertEqual([onlyWord(reply, choices) for reply in ("Keep.", "keep or remove", "do not remove", "**remove** it", "")], ["keep", None, None, "remove", None])
+        self.assertEqual(readDecision('{"decision": "keep or remove", "why": "copied"}'), None)
+        self.assertEqual(readDecision("Decision: **remove**\nWhy: it has nothing to work on."), ("remove", "it has nothing to work on."))
+        self.assertEqual(readDecision('{"action": "keep it", "reason": "it reads the file"}'), ("keep", "it reads the file"))
+
+    # The labels of a report of the referee, dressed or not, are read as the lines FINDING_FORMAT asks for, with their quotes as they were written.
+    def testTheLabelsOfAReportAreReadHoweverTheyAreDressed(self):
+        report = ("**CLAIM:** Lemma 1\n- QUOTE: \"every *x* is y\"\n**STATUS:** Valid ✓\nWHY: it follows.\n\n2. Claim - Lemma 2\nQuote: n/2 > 1\nStatus: **gap**\nWhy: the base case.\n\n"
+                  "VERDICT: **Problems found**")
+        self.assertEqual(plainReport(report).splitlines(), ["CLAIM: Lemma 1", 'QUOTE: "every *x* is y"', "STATUS: VALID", "WHY: it follows.", "", "CLAIM: Lemma 2", "QUOTE: n/2 > 1",
+                                                           "STATUS: GAP", "WHY: the base case.", "", "VERDICT: PROBLEMS FOUND"])
+        self.assertEqual(plainReport("STATUS: not valid").splitlines(), ["STATUS: not valid"])
+
+    def testAYesOrANoIsReadWithItsPunctuation(self):
+        self.assertEqual([isYes(reply) for reply in ("yes", "Yes.", "**yes**", "ok!", "yes please", "no")], [True, True, True, True, False, False])
+        self.assertEqual([isNo(reply) for reply in ("no", "No.", "`no`", "", "nope")], [True, True, True, True, False])
+
+    # The agents a leader names in another case or form are the agents it means.
+    def testTheAgentsALeaderNamesInAnotherFormAreTheOnesItMeans(self):
+        self.assertEqual(byNames({"writer": "x", "The Checker": "y", "Mailer": "z"}, ["Writer", "Checker"]), {"Writer": "x", "Checker": "y", "Mailer": "z"})
+        self.assertEqual(readWaits('{"writer": [], "checker": ["WRITER"]}', ["Writer", "Checker"]), {"Writer": [], "Checker": ["Writer"]})
 
 
 class CoderTests(LoopTestCase):

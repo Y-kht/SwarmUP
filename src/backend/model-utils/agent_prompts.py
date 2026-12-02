@@ -250,12 +250,19 @@ UNFINISHED_ANSWER = ("Your answer ends with what you were about to do (\"{step}\
                      "whole answer again without that sentence.")
 
 
-# A model whose chat template has no tools calls them in its text, in this format (model_adapters.py).
+# A model whose chat template has no tools calls them in its text, in this form (tool_guide.py, model_messages.py, model_adapters.py). The
+# example is made from the tools of the agent, with no real values: a small model copies the values of an example. One form only: told that a
+# long text could also be written as XML parameters, Gemma 3 4B wrote every call so, without closing them, and the paths with a /, in real runs.
 TEXT_TOOLS_PROMPT = """YOUR TOOLS
-To use a tool, write one line per call, exactly like this, and nothing after your calls:
-<tool_call>{{"name": "files__read_file", "arguments": {{"path": "notes/ideas.md"}}}}</tool_call>
-SwarmUP answers with the results, then you go on. When you need no tool, write your answer without any <tool_call>.
-The tools, in JSON Schema:
+To call a tool, write the call in this form, with the exact name of the tool and its arguments in JSON:
+<tool_call>{example}</tool_call>
+- Write one <tool_call> for each call. Several calls can go together when they do not need each other's results.
+- Give each argument by its name, and every argument marked * below. In JSON, a text is between double quotes, a new line in it is \\n and a quote is \\".
+- A path is relative to your folder: write it without a / at its start.
+- After your calls, stop: SwarmUP runs them and gives you their results in its next message. Never write a result yourself.
+- When you need no tool, write your answer without any <tool_call>.
+
+The tools (* marks an argument that must be given):
 {tools}"""
 
 

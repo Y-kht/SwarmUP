@@ -6,8 +6,8 @@ import types
 from unittest import mock
 
 FAMILIES = {
-    "model_clients": ["model_clients", "model_messages", "call_reader", "model_adapters", "model_support", "coding_agents", "codex_agent"],
-    "harness_utils": ["harness_utils", "loose_json", "message_loops", "writing_loops", "checking_loops", "base_loop", "swarm_review", "internet_cache", "gpu_check", "messengers", "saved_swarms", "swarm_run", "swarm_harness", "mission_costs", "user_settings", "swarm_team", "swarm_vram", "swarm_losses", "swarm_rounds", "mission_history"],
+    "model_clients": ["model_clients", "model_messages", "call_reader", "call_formats", "tool_guide", "model_adapters", "model_support", "coding_agents", "codex_agent"],
+    "harness_utils": ["harness_utils", "loose_json", "message_loops", "writing_loops", "checking_loops", "base_loop", "swarm_review", "internet_cache", "gpu_check", "messengers", "saved_swarms", "swarm_run", "swarm_harness", "mission_costs", "user_settings", "swarm_team", "swarm_vram", "swarm_losses", "swarm_rounds", "mission_history", "reply_words"],
     "agent_storehouse": ["agent_storehouse", "mission_memory", "memory_cache"],
     "leader_utils": ["leader_utils", "leader_manager", "leader_parser", "leader_catalog", "leader_checks", "leader_wheels"],
     "user_interface": ["user_interface", "web_server", "session_core", "interface_views", "session_models", "session_saved", "session_steps", "session_runs", "session_mcp", "session_architect"],

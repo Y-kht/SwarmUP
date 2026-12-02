@@ -18,6 +18,7 @@ from agent_tools import Toolbox
 from mcp_kit import DESCRIPTION_CHARS, ToolFailure, ToolProblem, ToolSpec, clip, fullName
 from mcp_policy import decidePermission
 from project_identity import projectFor
+from tool_guide import describeArguments
 from wheel_store import keepVersion, loadWheel, resolve
 
 
@@ -72,15 +73,28 @@ def describeTool(wheel):
     return (summary if len(summary) <= room else summary[:room - 3] + "...") + tail
 
 
+def inputsOf(wheel):
+    manifest = wheel["manifest"]
+    return {key: dict(value) for key, value in (manifest.get("inputs") or {}).items() if isinstance(value, dict)}
+
+
+# The arguments of a call of a wheel, with the default of each input the agent left out: the script gets what its WHEEL promises.
+def withDefaults(wheel, arguments):
+    return {**{key: spec["default"] for key, spec in inputsOf(wheel).items() if "default" in spec and key not in arguments}, **arguments}
+
+
+def describeInputs(wheel):
+    return describeArguments({"properties": inputsOf(wheel), "required": wheel["manifest"].get("required") or []})
+
+
 def toolOf(wheel):
     manifest = wheel["manifest"]
-    properties = {key: dict(value) for key, value in (manifest.get("inputs") or {}).items() if isinstance(value, dict)}
     seconds = min(int(manifest.get("timeout") or DEFAULT_SECONDS), MAX_SECONDS)
     if wheel["kind"] == "steps":
-        run = lambda work, **arguments: runSteps(work, wheel, arguments)
+        run = lambda work, **arguments: runSteps(work, wheel, withDefaults(wheel, arguments))
     else:
-        run = lambda work, **arguments: runScript(work, wheel, arguments, seconds)
-    return ToolSpec(wheel["name"], describeTool(wheel), properties, manifest.get("required") or [], run, readOnly=False,
+        run = lambda work, **arguments: runScript(work, wheel, withDefaults(wheel, arguments), seconds)
+    return ToolSpec(wheel["name"], describeTool(wheel), inputsOf(wheel), manifest.get("required") or [], run, readOnly=False,
                     destructive=bool(manifest.get("changes")), idempotent=False, openWorld=True, timeout=seconds + 30)
 
 
@@ -150,7 +164,7 @@ def runScript(work, wheel, arguments, seconds):
     if not result["ok"]:
         error = result.get("error") or {}
         raise ToolFailure(f"The wheel {wheel['name']} failed: {error.get('type')}: {clip(str(error.get('message') or ''), 1500)}\nIf what you gave it was wrong, call it again "
-                          f"with what it needs. Otherwise it does not fit this case. {HAND}")
+                          f"with what it needs (its inputs: {describeInputs(wheel)}). Otherwise it does not fit this case. {HAND}")
     loop.logAction(f"Ran the wheel {wheel['name']} (v{wheel['version']}) in {box.root}.")
     printedText = (result.get("printed") or "").strip()
     text = shorten(output) + (f"\n\nIt printed:\n{printedText[-4000:]}" if printedText else "")
@@ -215,7 +229,7 @@ def runSteps(work, wheel, arguments):
 def runForEach(work, link, wheel, step, number, values):
     items, shown, failures = values.get(step["each"]) or [], [], []
     if not isinstance(items, list):
-        raise ToolFailure(f"The wheel {wheel['name']} needs a list in {step['each']}. Give it again.")
+        raise ToolFailure(f"The wheel {wheel['name']} needs a list in {step['each']}. Give it again (its inputs: {describeInputs(wheel)}).")
     for position, item in enumerate(items[:MOST_ITEMS], 1):
         work.checkCancelled()
         text, error = link.call(step["tool"], fill(step.get("arguments") or {}, {**values, "item": item}), callId=f"{wheel['name']}.{number}.{position}", origin=f"wheel:{wheel['name']}")

@@ -8,6 +8,7 @@ from pathlib import Path
 import agent_prompts as prompts
 from base_loop import Loop
 from harness_utils import NO_WINDOW, isYes, stripFences
+from reply_words import firstWord
 
 
 RUN_TIMEOUT = 60
@@ -17,6 +18,28 @@ RUN_TIMEOUT = 60
 # Math checker harness. It referees a research text: its proofs, assumptions and logic. Arithmetic is not its job.
 # ==============
 FINDING_PATTERN = re.compile(r"^CLAIM:(.*?)^QUOTE:(.*?)^STATUS:(.*?)^WHY:(.*?)(?=^CLAIM:|^VERDICT:|\Z)", re.MULTILINE | re.DOTALL)
+# A labeled line as a model writes it: **CLAIM:**, - Status: Valid, 2. QUOTE - "...". It is read as LABEL: value, the value as it was written.
+LABELED_LINE = re.compile(r"^[\s>#*_`~|•·+=\-–—]*(?:\(?\d{1,2}[.)]\s+)?[\s*_`~]*(CLAIM|QUOTE|STATUS|WHY|VERDICT)[\s*_`~]*(?::|-|–|—|=)[\s*_`~]*(.*?)[\s*_`~]*$",
+                          re.IGNORECASE)
+STATUSES = {"valid": "VALID", "correct": "VALID", "sound": "VALID", "gap": "GAP", "incomplete": "GAP", "missing": "GAP", "error": "ERROR", "wrong": "ERROR",
+            "incorrect": "ERROR", "invalid": "ERROR", "false": "ERROR", "unclear": "UNCLEAR", "ambiguous": "UNCLEAR", "uncertain": "UNCLEAR"}
+VERDICTS = {"no problems found": "NO PROBLEMS FOUND", "no problems": "NO PROBLEMS FOUND", "no problem": "NO PROBLEMS FOUND", "problems found": "PROBLEMS FOUND",
+            "problems": "PROBLEMS FOUND", "problem found": "PROBLEMS FOUND"}
+CONFIRMS = {"confirmed": True, "confirm": True, "confirms": True, "rejected": False, "reject": False, "rejects": False}
+
+
+# The report of the referee with each labeled line as LABEL: value, its status and its verdict in the words of FINDING_FORMAT.
+def plainReport(report):
+    lines = []
+    for line in str(report or "").splitlines():
+        match = LABELED_LINE.match(line)
+        if not match:
+            lines.append(line)
+            continue
+        label, value = match.group(1).upper(), match.group(2)
+        words = STATUSES if label == "STATUS" else VERDICTS if label == "VERDICT" else None
+        lines.append(f"{label}: {(firstWord(value, words) if words else None) or value}")
+    return "\n".join(lines)
 STATEMENT_PATTERN = re.compile(r"\\begin\{(?:theorem|lemma|proposition|corollary|claim)\}|"
                                r"^\W*(?:theorem|lemma|proposition|corollary|claim)\s+\d", re.MULTILINE | re.IGNORECASE)
 
@@ -42,6 +65,7 @@ class MathCheckLoop(Loop):
 
     # Returns a list of (claim, quote, status, why), or an empty list if a finding is badly written.
     def parseFindings(self, report):
+        report = plainReport(report)
         findings = [(claim.strip(), quote.strip(), status.strip().upper(), why.strip())
                     for claim, quote, status, why in FINDING_PATTERN.findall(report)]
         return findings if len(findings) == len(re.findall(r"^CLAIM:", report, re.MULTILINE)) else []
@@ -51,10 +75,10 @@ class MathCheckLoop(Loop):
         answer = self.askAgent("You are a second, skeptical referee. A reviewer says the passage below has a problem. "
                                "Check it carefully against the whole document. Reply CONFIRMED if it really has this problem, "
                                f"otherwise reply REJECTED and explain why.\nPassage: {quote}\nProblem: {why}\n\nDocument:\n{self.original}", tools=False)
-        return "" if answer.strip().upper().startswith("CONFIRMED") else answer
+        return "" if firstWord(answer, CONFIRMS) else answer
 
     def checkReport(self, report):
-        verdict = re.search(r"^VERDICT:\s*(NO PROBLEMS FOUND|PROBLEMS FOUND)", report, re.MULTILINE | re.IGNORECASE)
+        verdict = re.search(r"^VERDICT:\s*(NO PROBLEMS FOUND|PROBLEMS FOUND)", plainReport(report), re.MULTILINE | re.IGNORECASE)
         findings = self.parseFindings(report)
         if not findings or not verdict:
             return f"Write every finding as plain lines, exactly like this:\n{prompts.FINDING_FORMAT}\nThen finish with VERDICT: NO PROBLEMS FOUND or VERDICT: PROBLEMS FOUND."

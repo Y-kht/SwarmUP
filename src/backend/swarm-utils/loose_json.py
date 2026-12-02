@@ -121,9 +121,10 @@ def literalOf(node):
 
 
 # Python warns about what it reads (a backslash that escapes nothing): what a model wrote is not the code of SwarmUP, and the user is not told.
-def parsePython(text):
+# mode "eval" gives one expression, and "exec" the statements of several lines.
+def parsePython(text, mode="eval"):
     warnings.filterwarnings("ignore", category=SyntaxWarning, module=re.escape(MODEL_TEXT))
-    return ast.parse(text.strip(), filename=MODEL_TEXT, mode="eval").body
+    return ast.parse(text.strip(), filename=MODEL_TEXT, mode=mode).body
 
 
 def readPython(text):

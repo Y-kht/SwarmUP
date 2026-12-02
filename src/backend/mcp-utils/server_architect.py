@@ -5,6 +5,7 @@
 # of each wheel the architect saves or retires.
 import re
 
+from call_arguments import coerceArguments
 from mcp_kit import ServerSpec, ToolProblem, ToolSpec
 from pattern_digest import describeRow, describeWheels, maximal, renderBrief, renderPattern, searchJournal
 from pattern_registry import describeNote, findNotes, saveNote
@@ -13,11 +14,13 @@ from wheel_checks import checkWheel, cleanCode, cleanSteps
 from wheel_store import catalogFor, describeWheel, loadWheel, realName, retireWheel, saveWheel
 
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 MOST_LISTS = 2
 PATTERN_ID = re.compile(r"\W*(?:pattern|id)?\s*#?\s*(\d+)\b.*", re.IGNORECASE | re.DOTALL)
 FINGERPRINT = re.compile(r"[0-9a-f]{20}")
 TEXT = {"type": "string"}
+WHEEL_NAME = {"type": "string", "description": "The name of the wheel, like run_unit_tests."}
+WHY = {"type": "string", "description": "Why, in a sentence."}
 PATTERN_IDS = {"type": "array", "items": {"type": "string"}, "description": "The ids of the patterns it covers, like #12, as the brief shows them. Without it: the pattern to decide about first."}
 WHEEL_FIELDS = {"name": {"type": "string", "description": "The name of the wheel, like run_unit_tests, as in its WHEEL."},
                 "kind": {"type": "string", "enum": ["script", "steps"], "description": "script: Python with WHEEL and run(args, folder). steps: JSON with steps."},
@@ -111,7 +114,8 @@ def checkStepTools(manifest):
         if name not in servers[server]:
             problems.append(f"Step {number}: {server} has no tool {name}. Its tools: {', '.join(sorted(servers[server]))}.")
             continue
-        missing = [key for key in servers[server][name].required if key not in (step.get("arguments") or {})]
+        given = coerceArguments(servers[server][name].schema(), step.get("arguments") or {}) if isinstance(step.get("arguments"), dict) else {}
+        missing = [key for key in servers[server][name].required if key not in given]
         if missing:
             problems.append(f"Step {number} calls {step['tool']} without {', '.join(missing)}, which it needs: give it in arguments.")
     return problems
@@ -215,14 +219,14 @@ TOOLS = [
              {"id": {"type": "string", "description": "Its id, like #12."}, "examples": {"type": "integer", "description": "How many examples, 3 by default, 6 at most."}},
              ["id"], readPattern, readOnly=True, idempotent=True, when=isArchitect),
     ToolSpec("search_journal", "Search the journals of the missions of this project for a text, the newest first: what the agents wrote, called and got. Use it "
-             "to check a pattern. It changes nothing.", {"text": TEXT, "agent": {"type": "string", "description": "Only this agent."},
+             "to check a pattern. It changes nothing.", {"text": {"type": "string", "description": "Words to find in the journals."}, "agent": {"type": "string", "description": "Only this agent."},
                                                        "kind": {"type": "string", "description": "Only this kind of entry: step, call, request, bad, draft, review, user."},
                                                        "limit": {"type": "integer", "description": "How many entries, 10 by default."}},
              ["text"], searchTheJournal, readOnly=True, idempotent=True, when=isArchitect),
     ToolSpec("read_wheels", "List the wheels this project can use, with their summary, their runs and failures, and when agents did their work by hand. Read "
              "them before you write a wheel: update or merge one instead of writing a twin. It changes nothing.",
              {"query": {"type": "string", "description": "Only the wheels about these words."}}, [], readWheels, readOnly=True, idempotent=True, when=isArchitect),
-    ToolSpec("read_wheel", "Read the whole text of a wheel, with the patterns it covers. It changes nothing.", {"name": TEXT}, ["name"], readWheel,
+    ToolSpec("read_wheel", "Read the whole text of a wheel, with the patterns it covers. It changes nothing.", {"name": WHEEL_NAME}, ["name"], readWheel,
              readOnly=True, idempotent=True, when=isArchitect),
     ToolSpec("check_wheel", "Check a wheel without saving it: its WHEEL, its code (nothing runs when it loads, no eval, no secrets, no network unless "
              "declared), its summary, and that the patterns it covers repeat. It gives every problem to correct. It runs nothing and changes nothing.",
@@ -232,16 +236,17 @@ TOOLS = [
              {**WHEEL_FIELDS, "why": {"type": "string", "description": "In a sentence, the repetition it saves, for the user."}}, ["name", "kind", "code"],
              saveTheWheel, readOnly=True, when=isArchitect),
     ToolSpec("retire_wheel", "Retire a wheel that is wrong, unused or replaced: no agent gets it anymore. To merge it into another one, save that one with "
-             "replaces instead. The user is told.", {"name": TEXT, "why": TEXT}, ["name", "why"], retireTheWheel, readOnly=True, when=isArchitect),
+             "replaces instead. The user is told.", {"name": WHEEL_NAME, "why": WHY}, ["name", "why"], retireTheWheel, readOnly=True, when=isArchitect),
     ToolSpec("save_note", "Keep a short note about patterns that do not repeat enough yet for a wheel but may repeat in other projects: what they are, and "
-             "what to look for. Only architects read the notes, in every project.", {"patterns": PATTERN_IDS, "text": TEXT}, ["patterns", "text"],
+             "what to look for. Only architects read the notes, in every project.",
+             {"patterns": PATTERN_IDS, "text": {"type": "string", "description": "What the patterns are, and why they may repeat in other projects, in a few sentences."}}, ["patterns", "text"],
              saveTheNote, readOnly=True, when=isArchitect),
     ToolSpec("read_notes", "Read the notes of the architects of all projects, the most relevant first: a pattern they noted that you see too repeats "
              "across projects. It changes nothing.", {"query": {"type": "string", "description": "Words of what you look for."},
                                                       "limit": {"type": "integer", "description": "How many, 10 by default."}},
              [], readTheNotes, readOnly=True, idempotent=True, when=isArchitect),
     ToolSpec("dismiss_pattern", "Mark a pattern that cannot be automated (it differs every time, or it is the real work of the task): it leaves your brief "
-             "until it repeats twice as much.", {"id": {"type": "string", "description": "Its id, like #12."}, "why": TEXT}, ["id", "why"], dismissPattern,
+             "until it repeats twice as much.", {"id": {"type": "string", "description": "Its id, like #12."}, "why": WHY}, ["id", "why"], dismissPattern,
              readOnly=True, when=isArchitect),
 ]
 
