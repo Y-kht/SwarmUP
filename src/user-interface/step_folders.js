@@ -121,7 +121,7 @@ function viewFolders() {
       h('div', { class: ['disclosure', own && 'open'] },
         h('button', { type: 'button', onClick: () => { ui.ownFolders = !own; render(); } }, icon('folderOpen', 'sm'), 'A different folder for some agents', icon('chevronDown', 'sm chev')),
         own ? h('div', { class: 'disclosure-body' }, h('div', { class: 'agent-rows' }, agents.map(agent => folderRow(agent, save)))) : null)),
-    footer: footer({ onClick: () => go('agents') }, { label: 'Continue to the models', onClick: saveAll }, { text: state.swarmFolder ? `In ${shorten(state.swarmFolder, 40)}` : state.mixedFolders ? 'Different folders' : 'No folder' }),
+    footer: footer({ onClick: () => go('agents') }, { label: 'Continue to the models', onClick: saveAll }, { text: state.swarmFolder ? `In ${shortenPath(state.swarmFolder, 40)}` : state.mixedFolders ? 'Different folders' : 'No folder' }),
     guide: [
       { q: 'Do I need a folder?', text: 'No. Without a folder, the agents read none of your files, and what they make is saved in agent-files/results of SwarmUP (the formatter and the math checker save next to your file).', tone: 'tip', icon: 'folder' },
       { q: 'What goes in it?', text: ['every approved result, in swarmup-results', 'the files an agent creates or changes, after you allow each change', 'the email writer: a copy of every email sent', 'the calendar planner: calendar_events.ics'] },

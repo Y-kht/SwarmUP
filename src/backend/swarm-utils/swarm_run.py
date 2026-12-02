@@ -404,7 +404,7 @@ class SwarmRun:
         if any(member["status"] != "done" for member in self.members.values()):
             return None
         if not self.summary:
-            self.getMember(self.leader)["agent"].notifyUser(f"[{self.leader}] Summary of the approved plans:\n{self.writeSummary('')}")
+            self.getMember(self.leader)["agent"].notifyUser(f"[{self.leader}] {self.summaryTitle('plan', approved=True)}:\n{self.writeSummary('')}")
         return self.summary if len(self.members) > 1 else self.members[self.leader]["result"]
 
     # Execute mode: each agent starts when the agents it waits for are done, then the leader works last.

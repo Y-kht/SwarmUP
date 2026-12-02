@@ -199,6 +199,14 @@ svg.icon.xl { width: 30px; height: 30px; stroke-width: 1.6; }
 .nav-live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); margin-left: auto; box-shadow: 0 0 0 0 rgba(22, 163, 74, .6); animation: pulse 1.8s infinite; }
 .nav-live-dot.attention { background: var(--honey); animation-name: pulse-honey; }
 .sidebar-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--border); }
+/* A window of the usual height (900 pixels, less its title bar) holds the whole sidebar: its items are a little closer together. */
+@media (max-height: 920px) {
+  .sidebar { padding-top: 14px; gap: 4px; }
+  .brand { padding-bottom: 10px; }
+  .nav-title { padding-top: 9px; }
+  .nav-item { padding-top: 6px; padding-bottom: 6px; }
+  .sidebar-bottom { gap: 2px; padding-top: 8px; }
+}
 .theme-switch { display: flex; background: var(--surface-3); border-radius: var(--radius-sm); padding: 3px; gap: 2px; }
 .theme-switch button { flex: 1; border: 0; background: none; padding: 5px; border-radius: 8px; color: var(--text-3); cursor: pointer; display: grid; place-items: center; }
 .theme-switch button.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }

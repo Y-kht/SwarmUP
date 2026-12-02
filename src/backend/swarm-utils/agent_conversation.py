@@ -13,6 +13,7 @@
 import contextlib
 import hashlib
 import json
+import re
 import time
 
 import agent_prompts as prompts
@@ -50,6 +51,15 @@ RUNNING_TOOLS = ("processes__run_command", "wheels__")
 # After one of these worked, what the agent read and ran may be different: the same call is a new call, like the tests it runs again after a fix.
 CHANGING_TOOLS = ("files__write_file", "files__edit_file", "files__make_folder", "files__move_path", "files__delete_path", "transfer__copy_path", "transfer__paste_text")
 TEXT_SECONDS = 0.25
+PATH_ARGUMENTS = ("path", "source", "target", "folder", "cwd", "file", "directory", "destination")
+# An answer that ends by saying what the agent does next ("Let me run the tests to confirm.") is a step the model meant and did not make: small
+# models often stop there. In a real run, such a draft went to its review and to the user with the tests never run. The agent is told once.
+NEXT_VERBS = ("run|re-?run|test|check|double-check|verify|confirm|validate|ensure|execute|read|re-?read|open|look|search|find|write|create|edit|fix|update|apply|"
+              "install|try|call|use|start|build|compile|make|save|send|inspect|examine|list|implement|add|modify|change|correct|patch|proceed|continue|perform|"
+              "investigate|explore|analy[sz]e|review|fetch|download|query|calculate|compute|generate|draft|prepare")
+NEXT_STEP = re.compile(r"(?:^|[.!?]\s+|\n\s*)((?:(?:now|next|then|finally|first),?\s+)?(?:let me|let's|let us|i will|i'll|i am going to|i'm going to|i'm now going to|"
+                       r"i will now|i'll now|i need to|i should|i must)\s+(?:now\s+|next\s+|first\s+|quickly\s+|also\s+)?(?:" + NEXT_VERBS + r")\b(?:[^.!?\n]|[.!?](?=\w)){0,200})[.!:]?[ \t]*$",
+                       re.IGNORECASE)
 
 
 # What the agent knows of itself for the whole conversation: who it is, where it works and how, its rules, its approved plan, and the memory
@@ -129,6 +139,12 @@ def tokensSince(loop, mark):
     count, records = usageOf(loop)
     added = records[mark:count] if count >= mark else []
     return {"in": sum(record.get("input") or 0 for record in added), "out": sum(record.get("output") or 0 for record in added)}
+
+
+# The step a text announces at its end ("Let me run the tests to confirm"), or "": a dot inside a word (calc.py) ends no sentence.
+def announcedStep(text):
+    found = NEXT_STEP.search(str(text or "").strip())
+    return found.group(1).strip() if found else ""
 
 
 class Conversation:
@@ -278,6 +294,13 @@ class Conversation:
         return (f"you already made this same call {self.sameCalls[key] - 1} times in this request, and its result is above. Use it, do something "
                 "else, or give your answer now.")
 
+    # The step an answer announces at its end and does not make, or "". Only for the work of the agent itself, while it can still act: a plan says
+    # what the agent will do, and an answer cut at the limit of its tokens goes on instead.
+    def unfinishedStep(self, text, written, late):
+        if late or written or not self.own or getattr(self.loop, "planning", False):
+            return ""
+        return announcedStep(text)
+
     # One request: the model works with its tools for the maxSteps setting steps at most (a loop can have fewer), then its answer is given back.
     # A request that used them all is told: the agent may have left its work unfinished, and the architect sees which requests hit the limit.
     def ask(self, prompt):
@@ -294,7 +317,7 @@ class Conversation:
             self.messages.append({"role": "user", "content": f"{news}\n\n{prompt}" if news else prompt})
             loop.note("request", own=self.own, look=readOnly, prompt=clipText(prompt, 1500, 500), promptHash=hashOf(prompt), systemHash=hashOf(self.system),
                       news=clipText(news, 1500))
-            reply, self.sameCalls, stuck, cuts, cutCalls, written, last = {"text": ""}, {}, 0, 0, 0, [], False
+            reply, self.sameCalls, stuck, cuts, cutCalls, written, last, nudged = {"text": ""}, {}, 0, 0, 0, [], False, False
             for step in range(steps):
                 self.checkStop()
                 self.shorten(adapter)
@@ -326,6 +349,13 @@ class Conversation:
                 if last and reply.get("cut") and cuts < CUT_TURNS:
                     calls = []
                 if not calls:
+                    unfinished = self.unfinishedStep(text, written, last or step >= steps - 2 or nudged)
+                    if unfinished:
+                        nudged = True
+                        loop.recordActivity("its answer ended with a step it did not make: it is asked to make it")
+                        self.messages.append({"role": "user", "content": prompts.UNFINISHED_ANSWER.format(step=unfinished)})
+                        self.save()
+                        continue
                     if not reply.get("cut"):
                         break
                     written.append(text)
@@ -396,8 +426,20 @@ def clipArguments(arguments):
     return {key: clipText(value, 300) if isinstance(value, str) else value for key, value in arguments.items()}
 
 
+# A long value is cut at its end, except a path, which says what it is by its end (the file), not by the folders it starts with.
+def shownValue(key, value):
+    text = str(value)
+    if len(text) <= 80:
+        return value
+    if key not in PATH_ARGUMENTS:
+        return text[:77] + "..."
+    tail = text[-77:]
+    cut = min((found for found in (tail.find("/"), tail.find("\\")) if found >= 0), default=-1)
+    return "..." + (tail[cut:] if cut >= 0 else tail)
+
+
 def describeCall(name, arguments):
-    shown = {key: (value if len(str(value)) <= 80 else str(value)[:77] + "...") for key, value in (arguments or {}).items() if key not in ("content", "new_text", "old_text")}
+    shown = {key: shownValue(key, value) for key, value in (arguments or {}).items() if key not in ("content", "new_text", "old_text")}
     return f"{name}({json.dumps(shown, ensure_ascii=False)[1:-1]})"
 
 

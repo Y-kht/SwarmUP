@@ -92,7 +92,7 @@
 .saved-card .saved-icon { width: 44px; height: 44px; border-radius: 13px; display: grid; place-items: center; background: var(--honey-soft); color: var(--honey-text); flex: none; }
 
 /* The missions open in tabs (missions.js), and the follow-up of a round. */
-.mission-tabs { display: flex; flex-direction: column; gap: 2px; max-height: 32vh; overflow-y: auto; }
+.mission-tabs { display: flex; flex-direction: column; gap: 2px; max-height: 32vh; overflow-y: auto; flex: none; }
 .mission-tab { display: flex; align-items: center; border-radius: var(--radius-sm); }
 .mission-tab:hover { background: var(--surface-3); }
 .mission-tab.active { background: var(--primary-soft); }
@@ -250,7 +250,7 @@
 .msg.mine { flex-direction: row-reverse; }
 .msg.mine .msg-meta { justify-content: flex-end; }
 .msg.mine .bubble { background: var(--primary); color: #fff; border-color: var(--primary); border-radius: 14px 4px 14px 14px; }
-.msg.new { animation: rise .35s var(--ease); }
+.msg.new, .feed-event.new { animation: rise .35s var(--ease); }
 .more-btn { border: 0; background: none; padding: 3px 0 0; color: var(--primary-text); font-weight: 600; font-size: 12.5px; cursor: pointer; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; }
 .kv dt { font-weight: 650; color: var(--text); }
@@ -411,5 +411,11 @@
 .calls-table tr.clickable:hover td { background: var(--surface-2, rgba(127, 127, 127, 0.08)); }
 .learning-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto; }
 .calls-table code { font-size: 12px; }
+/* What a model writes (richText in page_tools.js): its code and its titles. */
+.inline-code { font-family: var(--mono); font-size: .9em; background: var(--surface-3); border-radius: 5px; padding: 1px 5px; }
+.code-block { font-family: var(--mono); font-size: 12.5px; background: var(--surface-3); border-radius: 8px; padding: 8px 10px; margin: 6px 0; white-space: pre; overflow-x: auto; }
+.code-block code { font: inherit; }
+.text-title { display: inline-block; font-size: 1.04em; margin-top: 2px; }
+.msg.mine .inline-code, .msg.mine .code-block { background: rgba(255, 255, 255, .18); }
 .live-text { max-height: 220px; overflow: auto; white-space: pre-wrap; font-size: 13px; }
 .live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--success); animation: pulse 1.4s infinite; vertical-align: middle; }

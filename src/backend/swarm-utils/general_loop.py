@@ -8,8 +8,10 @@ import re
 from pathlib import Path
 
 import agent_prompts as prompts
+from agent_conversation import RUNNING_TOOLS, announcedStep
 from base_loop import Loop
 from harness_utils import GENERAL_RULES, rulesFileOf
+from model_adapters import adapterOf
 
 
 CHECK_ROUNDS = 2
@@ -36,6 +38,10 @@ def describeWork(loop):
         lines.append(f"- {message['name']}: {'it failed. ' if message.get('error') else ''}{result[:RECORD_CHARS]}")
     if not acts:
         lines.append("- It only looked: it ran no command and no wheel, and changed nothing with its tools.")
+    # A coding agent runs its commands itself, outside the conversation: nothing is said of them. In a real run, a draft said "these changes
+    # should make the tests pass" after edits only, and its review could not see that no test ran.
+    elif not any(str(message.get("name") or "").startswith(RUNNING_TOOLS) for message in acts) and not getattr(adapterOf(loop.agent), "runsTools", False):
+        lines.append("- It ran no command and no wheel: no test, no build and no script ran.")
     return "\n".join(lines)
 
 
@@ -43,6 +49,22 @@ def describeWork(loop):
 def isGood(verdict):
     lines = [VERDICT_LABEL.sub("", line.strip(VERDICT_MARKS)).strip(VERDICT_MARKS) for line in str(verdict or "").splitlines() if line.strip(VERDICT_MARKS)]
     return bool(lines) and (lines[0].upper().startswith("GOOD") or lines[-1].upper() == "GOOD")
+
+
+# The verdict of a review in the form GENERAL_CHECK_PROMPT asks for (what was asked, each done or not, then the verdict): what follows its
+# VERDICT, without the word that judges before the problems. A small model saw an unfinished result only when it had to say first what was
+# asked and whether each part was done (12 right answers of 12 on Qwen3-8B, and none of 8 before). A review written otherwise is its own verdict.
+VERDICT_LINE = re.compile(r"^[\W_]*verdict[\W_]*:", re.IGNORECASE | re.MULTILINE)
+JUDGING_WORDS = re.compile(r"^[\W_]*(?:bad|not good|not done|not ok|rejected|incomplete)\b[ \t.:!,;*_-]*\n?", re.IGNORECASE)
+
+
+def verdictOf(reply):
+    text = str(reply or "").strip()
+    found = list(VERDICT_LINE.finditer(text))
+    if not found:
+        return text
+    verdict = text[found[-1].end():].strip()
+    return JUDGING_WORDS.sub("", verdict).strip() or verdict
 
 
 # Whether a verdict only says the draft again: one of them starts like a part of the other.
@@ -82,6 +104,11 @@ class GeneralLoop(Loop):
         if self.checks >= CHECK_ROUNDS:
             return ""
         self.checks += 1
+        # A result that ends with what the agent is about to do is not done, whatever a review says: in a real run, a small model described the two
+        # bugs, wrote "I will now fix these functions and verify that the tests pass", and its review (the same small model) found it good.
+        step = announcedStep(draft)
+        if step and not getattr(self, "planning", False):
+            return prompts.UNFINISHED_RESULT.format(step=step)
         prompt = prompts.GENERAL_CHECK_PROMPT.format(prompt=self.instructions(), rules=self.rules or "None.", draft=draft, work=describeWork(self))
         # A capable model verifies the draft in the files. A small local model loses its way there (in real runs it searched for 34 steps, then gave
         # the result back instead of a verdict, and the agent was told to change its result into itself): it judges from the records, which are in
@@ -90,7 +117,7 @@ class GeneralLoop(Loop):
         verdict = "" if local else self.askAgent(prompt, own=False, tools=True).strip()
         if local or repeats(verdict, draft):
             verdict = self.askAgent(prompt, own=False, tools=False, alone=True).strip()
-        return "" if isGood(verdict) or repeats(verdict, draft) else verdict
+        return "" if isGood(verdictOf(verdict)) or repeats(verdict, draft) else verdictOf(verdict)
 
     def followUpTask(self):
         request = self.team.currentRequest()

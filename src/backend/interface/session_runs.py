@@ -353,6 +353,20 @@ class SessionRuns:
             self.jobs, self.feed, self.context = {name: job for name, job in self.jobs.items() if job["state"] == "running"}, [], {}
         self.refreshUnfinished()
 
+    # The models of a run that ended keep their memory, so a follow-up starts at once. The user can let it go when the GPUs are needed for
+    # something else: a model loads again when its agent works. The architect lets its own model go after each pass by itself.
+    def freeMemory(self, payload):
+        if self.isBusy():
+            raise ValueError("The swarm still works with its models: wait until it ends, or stop it.")
+        if self.architectWorks():
+            raise ValueError("The architect still writes down what it learned from this run, with its model. Wait until it ends.")
+        freed = [spec for spec in self.specs if getattr(spec["client"], "isLoaded", False)]
+        for spec in freed:
+            spec["client"].unload()
+        if self.swarm is not None:
+            self.swarm.noteVram()
+        return {"freed": len(freed)}
+
     def unloadModels(self):
         self.closeTheArchitect()
         for spec in [*self.specs, self.architectSpec]:

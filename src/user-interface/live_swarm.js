@@ -96,7 +96,11 @@ function vramCard(run) {
       gpu.agents.length ? h('div', { class: 'small muted', style: { marginTop: '5px' } }, gpu.agents.map(name => `${name}: ${holderOf(name).gb} GB`).join(' · ')) : null))),
     h('div', { class: 'meter-legend' }, h('span', {}, h('i', { style: { background: 'var(--primary)' } }), `SwarmUP: ${live.program} GB`), h('span', {}, h('i', { style: { background: 'var(--text-3)' } }), `Other jobs and the driver: ${live.others} GB`)),
     h('div', { class: 'small faint', style: { marginTop: '8px' } }, idle.length ? `${idle.map(agent => agent.name).join(', ')} hold${idle.length === 1 ? 's' : ''} nothing now: a model loads when its agent starts. ` : '',
-      `When it was built, the swarm was expected to need ${live.needed} GB if all its agents worked at once.`));
+      `When it was built, the swarm was expected to need ${live.needed} GB if all its agents worked at once.`),
+    // A run that ended keeps its models, so a follow-up starts at once: the user frees the GPUs when they are needed for something else.
+    !run.running && live.agents.length ? h('div', { class: 'row wrap', style: { marginTop: '10px' } },
+      h('span', { class: 'small muted grow' }, 'The models stay loaded so a follow-up starts at once. They load again by themselves when an agent works.'),
+      button('Free the GPU memory', { size: 'sm', iconName: 'gauge', busy: ui.busy.freeMemory, onClick: () => act('freeMemory', {}, { ok: 'The models let their memory go.' }) })) : null);
 }
 
 // The agents prepared in the live view that did not join yet: their model, then the step to join, or drop them.
@@ -245,7 +249,7 @@ function agentDetail(run, agent) {
       agentWheels(run, agent),
       liveSection(agent),
       ready ? h('div', { class: 'detail-section' }, h('div', { class: 'row', style: { marginBottom: '8px' } }, h('h4', { class: 'grow', style: { margin: '0' } }, `Its ${what} waits for you`), badge(`Draft ${agent.revision}`, 'outline')),
-        h('div', { class: 'draft-box ready' }, agent.draft),
+        h('div', { class: 'draft-box ready' }, pretty(agent.draft)),
         agent.problem ? h('div', { style: { marginTop: '10px' } }, callout('warning', 'alert', h('b', {}, 'The automatic checks found a problem.'), h('div', {}, agent.problem))) :
           h('div', { class: 'small', style: { marginTop: '8px', color: 'var(--success-text)' } }, icon('checkCircle', 'sm'), ' The automatic checks passed.'),
         h('div', { class: 'row wrap', style: { marginTop: '12px' } },
@@ -284,16 +288,16 @@ function feedItem(item, run) {
   const fresh = item.id > ui.seenFeed;
   if (item.kind === 'event') {
     const icons = { success: 'checkCircle', danger: 'xCircle', warning: 'alert', attention: 'bell', start: 'rocket', info: 'info' };
-    return h('div', { class: ['feed-event', item.tone, fresh && 'msg new'] }, icon(icons[item.tone] || 'info'), h('span', {}, item.text), h('span', { class: 'faint' }, item.time.slice(0, 5)));
+    return h('div', { id: `feed-${item.id}`, class: ['feed-event', item.tone, fresh && 'new'] }, icon(icons[item.tone] || 'info'), h('span', {}, item.text), h('span', { class: 'faint' }, item.time.slice(0, 5)));
   }
   if (item.kind === 'answer' || item.speaker === store.catalog.user) {
-    return h('div', { class: ['msg mine', fresh && 'new'] }, h('span', { class: 'avatar', style: { background: 'var(--honey)', color: '#fff' } }, icon('user')),
+    return h('div', { id: `feed-${item.id}`, class: ['msg mine', fresh && 'new'] }, h('span', { class: 'avatar', style: { background: 'var(--honey)', color: '#fff' } }, icon('user')),
       h('div', { class: 'msg-body', style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end' } },
         h('div', { class: 'msg-meta' }, h('b', {}, item.receiver ? `You → ${item.receiver}` : 'You'), item.time), h('div', { class: 'bubble' }, item.text)));
   }
   const style = speakerStyle(item.speaker, run);
   const color = taskStyle(style.task).color;
-  return h('div', { class: ['msg', fresh && 'new'] },
+  return h('div', { id: `feed-${item.id}`, class: ['msg', fresh && 'new'] },
     h('span', { class: 'avatar', style: { background: tint(color, 0.16), color } }, icon(style.leader ? 'crown' : taskStyle(style.task).icon)),
     h('div', { class: 'msg-body' }, h('div', { class: 'msg-meta' }, h('b', {}, item.kind === 'message' ? `${item.speaker} → ${item.receiver}` : item.speaker || 'SwarmUP'),
       style.leader && item.kind !== 'message' ? h('span', {}, 'leader') : null, item.time),
@@ -325,11 +329,11 @@ function permissionCard(question, run, inModal) {
     if (data) delete ui.composer[question.id];
   };
   const style = speakerStyle(question.speaker, run);
-  return h('div', { class: 'question-card permission' },
+  return h('div', { id: `question-${question.id}`, class: 'question-card permission' },
     h('div', { class: 'q-head' }, icon('shield', 'sm'), `${question.speaker} asks for your permission`, h('span', { class: 'grow' }), h('span', { class: 'faint small' }, question.time.slice(0, 5))),
     h('div', { class: 'q-text' }, `It wants to ${request.action}:`),
     h('pre', { class: 'permission-detail' }, request.detail || ''),
-    h('div', { class: 'small muted' }, icon('folder', 'sm'), ` In ${request.folder || 'its folder'}`, request.reason ? h('span', {}, ` · ${request.reason}`) : null),
+    h('div', { class: 'small muted', title: request.folder || null }, icon('folder', 'sm'), ` In ${request.folder ? shortenPath(request.folder, 56) : 'its folder'}`, request.reason ? h('span', {}, ` · ${request.reason}`) : null),
     inModal && question.context.length ? h('div', { class: 'q-context' }, question.context.map(text => h('div', {}, pretty(text)))) : null,
     h('div', { class: 'row wrap' }, question.replies.map(reply => button(reply.label, { kind: reply.style === 'primary' ? 'primary' : reply.style === 'danger' ? 'danger-ghost' : 'ghost',
       size: 'sm', iconName: reply.value === 'once' ? 'check' : ['run', 'all', 'always'].includes(reply.value) ? 'checkCircle' : 'x', busy: ui.busy[`answer-${question.id}`], onClick: () => send(reply.value) }))),
@@ -351,7 +355,7 @@ function formCard(question, run) {
     const data = await act('answer', { id: question.id, answer: answers }, { busy: `answer-${question.id}` });
     if (data) delete ui.forms[question.id];
   };
-  return h('div', { class: 'question-card' },
+  return h('div', { id: `question-${question.id}`, class: 'question-card' },
     h('div', { class: 'q-head' }, icon('help', 'sm'), `${question.speaker} asks you`, h('span', { class: 'grow' }), h('span', { class: 'faint small' }, question.time.slice(0, 5))),
     questions.map(item => h('div', { class: 'stack tight' }, item.header ? h('h4', {}, item.header) : null, h('div', { class: 'q-text' }, item.question),
       item.options?.length ? h('div', { class: 'pills' }, item.options.map(option => h('button', { type: 'button', class: ['pill sm', form[item.id].picked.includes(option.label) && 'selected'],
@@ -401,7 +405,7 @@ function proposalCard(question, run, inModal) {
     body = h('div', { class: 'stack tight' }, h('div', { class: 'row wrap' }, icon('cpu', 'sm'), h('b', {}, proposal.agent), h('span', { class: 'muted small' }, details.from || 'no model'), icon('arrowRight', 'sm'), h('b', { class: 'small' }, details.to)),
       h('div', { class: 'small muted' }, 'It has not started yet, so it starts with the new model.'));
   }
-  return h('div', { class: 'question-card proposal' },
+  return h('div', { id: `question-${question.id}`, class: 'question-card proposal' },
     h('div', { class: 'q-head' }, icon('crown', 'sm'), `${question.speaker} ${titles[proposal.action] || 'proposes a change'}`, h('span', { class: 'grow' }), h('span', { class: 'faint small' }, question.time.slice(0, 5))),
     proposal.why ? h('div', { class: 'why-box' }, h('span', { class: 'faint small' }, proposal.action === 'build' ? 'The leader says' : 'Why'), h('div', {}, proposal.why)) : null,
     h('div', { class: 'proposal-body', 'data-scroll': inModal ? `proposal-${question.id}` : null }, body),
@@ -427,11 +431,11 @@ function questionCard(question, run, inModal) {
   const placeholder = { review: 'Or write what you want changed…', approval: 'Or write what you want changed…', secret: 'Hidden while you type', text: 'Your answer…' }[question.kind];
   const ready = question.kind === 'review' && run ? run.ready : [];
   const style = speakerStyle(question.speaker, run);
-  return h('div', { class: 'question-card' },
+  return h('div', { id: `question-${question.id}`, class: 'question-card' },
     h('div', { class: 'q-head' }, icon(style.leader ? 'crown' : 'bell', 'sm'), `${question.speaker || 'SwarmUP'} asks you`, h('span', { class: 'grow' }), h('span', { class: 'faint small' }, question.time.slice(0, 5))),
     inModal && question.context.length ? h('div', { class: 'q-context' }, question.context.map(text => h('div', { style: { marginBottom: '6px' } }, pretty(text)))) : null,
-    h('div', { class: 'q-text' }, question.text),
-    ready.length && !inModal ? h('div', { class: 'row wrap small' }, h('span', { class: 'muted' }, 'Or decide one by one:'), ready.map(name => h('button', { class: 'pill sm', type: 'button',
+    h('div', { class: 'q-text' }, question.words || question.text),
+    ready.length && !inModal && run.agents.length > 1 ? h('div', { class: 'row wrap small' }, h('span', { class: 'muted' }, 'Or decide one by one:'), ready.map(name => h('button', { class: 'pill sm', type: 'button',
       onClick: () => { ui.selected = name; render(); } }, icon('eye', 'sm'), name))) : null,
     question.replies.length ? h('div', { class: 'row wrap' }, question.replies.map(reply => button(reply.label, { kind: reply.style === 'primary' ? 'primary' : reply.style === 'danger' ? 'danger-ghost' : 'ghost',
       size: 'sm', iconName: reply.style === 'primary' ? 'check' : reply.style === 'danger' ? 'x' : null, busy: ui.busy[`answer-${question.id}`], onClick: () => send(reply.value) }))) : null,

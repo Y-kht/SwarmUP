@@ -104,8 +104,9 @@ what is written in them:
 Check that the result does everything the instructions ask, that it is correct, and that it follows every rule. A result that says something
 was done is wrong when the records do not show it: a file that was "fixed" and is not among the files it changed, tests that "pass" after a
 last run that failed. You can read the files it relies on, each of them once.
-If the result is right, reply exactly: GOOD
-Otherwise reply only with a short list of the problems that must be fixed, each with what to do instead. Do not rewrite the result, and do not repeat it."""
+Answer in this form, and only this form:
+ASKED: each thing the instructions ask the agent to do or to make, one per line, with done or not done after it, from the records and the result.
+VERDICT: GOOD if every one is done, the result is correct and it follows every rule. Otherwise a short list of the problems that must be fixed, each with what to do instead, without rewriting the result."""
 
 
 WORKER_PROMPT = """Do this work in your folder: {request}
@@ -242,6 +243,11 @@ CUT_CALLS = "Your long calls could not be run: they were cut, or their text was 
 CUT_ANSWER = "Your answer was cut because it was too long. Go on from the exact word where it stopped, without repeating anything and without an introduction."
 CUT_RESULT = "\n[The rest of this result was taken out: it is too long for the memory of the GPUs. Read smaller parts (like 200 lines at a time), and keep notes of what you need.]"
 LAST_STEP = "You have one step left for this request: give your answer now, without calling any tool."
+UNFINISHED_RESULT = ("Your result ends with what you were about to do (\"{step}\"), so it is not done: nothing a result says it will do happens by itself. "
+                     "Do it now with your tools, then give your whole result again.")
+UNFINISHED_ANSWER = ("Your answer ends with what you were about to do (\"{step}\"), so it is not finished: SwarmUP gives your answer to the user as it is, and "
+                     "only your calls of tools do something. Do it now with your tools, then give your whole answer again. If nothing is left to do, give your "
+                     "whole answer again without that sentence.")
 
 
 # A model whose chat template has no tools calls them in its text, in this format (model_adapters.py).
