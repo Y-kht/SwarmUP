@@ -25,11 +25,16 @@ async function loadCalls() {
   render();
 }
 
+const PATH_ARGUMENTS = ['path', 'folder', 'source', 'target', 'file', 'cwd', 'directory', 'destination'];
+
 function callRow(call) {
   const [label, tone] = OUTCOMES[call.outcome] || [call.outcome, ''];
-  const shown = Object.entries(call.arguments || {}).map(([key, value]) => `${key}=${typeof value === 'string' ? value : JSON.stringify(value)}`).join(', ');
+  const text = value => typeof value === 'string' ? value : JSON.stringify(value);
+  const shown = Object.entries(call.arguments || {}).map(([key, value]) => `${key}=${text(value)}`).join(', ');
+  // A path says what it is by its end: the folder of the agent at its start fills the column and hides the file.
+  const brief = Object.entries(call.arguments || {}).map(([key, value]) => `${key}=${PATH_ARGUMENTS.includes(key) && typeof value === 'string' ? shortenPath(value, 40) : text(value)}`).join(', ');
   return h('tr', {}, h('td', { class: 'faint' }, call.time.slice(11)), h('td', {}, call.agent), h('td', {}, h('code', {}, `${call.server}__${call.tool}`)),
-    h('td', { class: 'small', title: shown }, shorten(shown, 70)), h('td', {}, `${call.seconds.toFixed(1)} s`),
+    h('td', { class: 'small', title: shown }, shorten(brief, 70)), h('td', {}, `${call.seconds.toFixed(1)} s`),
     h('td', { title: call.note || '' }, badge(label, tone)));
 }
 

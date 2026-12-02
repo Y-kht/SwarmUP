@@ -38,7 +38,7 @@ from sources_library import MESSAGING_APPS
 from swarm_harness import Swarm
 from swarm_losses import readDecision
 from writing_loops import AuthorLoop, DocumentFormatLoop, LiteratureSurveyLoop
-from general_loop import GeneralLoop, describeWork, isGood, repeats
+from general_loop import GeneralLoop, describeWork, isGood, repeats, verdictOf
 
 RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>
 <item><title>First &amp; best</title><link>http://x.test/1</link><description><![CDATA[<p>Hello <b>world</b> &amp; all</p>]]></description></item>
@@ -2005,8 +2005,9 @@ class SwarmTests(LoopTestCase):
             result = swarm.run()
             self.assertEqual(result, "the only draft")
             self.assertEqual(len(leader.agent.prompts), 1, mode)
-            self.assertIn(f"Summary of the {word}s", self.saidText(leader))
-            self.assertIn("- Leader (boss): waiting for the user: the only draft", self.saidText(leader))
+            self.assertIn(f"[Leader] The {word}, for your approval:\nthe only draft", self.saidText(leader))
+            self.assertNotIn("Summary of the", self.saidText(leader))
+            self.assertNotIn("waiting for the user", self.saidText(leader))
             self.assertNotIn("could not write the summary", self.saidText(leader))
 
     def testADraftThatFailedAnAutomaticCheckIsNeverHiddenInTheSummary(self):
@@ -3178,6 +3179,33 @@ class GeneralAgentTests(LoopTestCase):
         self.assertIn("Write your answer again, with this change: 1) It misses the file names.", agent.prompts[2])
         self.assertEqual(list((self.folder / "results").glob("*/GeneralLoop_result.md"))[0].read_text(encoding="utf-8"), "A better draft")
 
+    # The review says first what was asked and whether each part was done, then its verdict: the agent only receives the problems.
+    def testAReviewInItsFormGivesTheAgentOnlyTheProblems(self):
+        agent = FakeAgent(["A draft", "ASKED: fix calc.py, not done\nASKED: run the tests, not done\nVERDICT: BAD\n- calc.py was not changed.\n- No test ran.", "A better draft",
+                           "ASKED: fix calc.py, done\nVERDICT: GOOD"])
+        loop = self.script(GeneralLoop(agent, "Fix calc.py and run the tests"), ["yes"])
+        self.assertEqual(loop.run(), "A better draft")
+        self.assertIn("ASKED: each thing the instructions ask the agent to do or to make", agent.prompts[1])
+        self.assertIn("Write your answer again, with this change: - calc.py was not changed.\n- No test ran.", agent.prompts[2])
+        self.assertNotIn("ASKED", agent.prompts[2])
+        self.assertEqual([verdictOf(reply) for reply in ("ASKED: a, done\nVERDICT: GOOD", "ASKED: a\n**Verdict:** NOT DONE. It ran no test.", "1) No file changed.", "")],
+                         ["GOOD", "It ran no test.", "1) No file changed.", ""])
+
+    # A result that ends with what the agent is about to do is not done. Its conversation asks once to make the step; a result that still ends so
+    # goes back to the agent before any review (a small model found such a result good every time, in 8 tries).
+    def testAResultThatAnnouncesItsNextStepIsSentBackWithoutAReview(self):
+        unfinished = "divide and power of calc.py are wrong.\n\nI will now fix these functions in `calc.py` and verify that the tests pass."
+        agent = FakeAgent([unfinished, unfinished, "I fixed divide and power in calc.py, and the 3 tests pass.", "ASKED: fix calc.py, done\nVERDICT: GOOD"])
+        loop = self.script(GeneralLoop(agent, "Fix calc.py"), ["yes"])
+        self.assertEqual(loop.run(), "I fixed divide and power in calc.py, and the 3 tests pass.")
+        self.assertEqual(len(agent.prompts), 4)
+        step = '("I will now fix these functions in `calc.py` and verify that the tests pass")'
+        self.assertTrue(agent.prompts[1].endswith(f"Your answer ends with what you were about to do {step}, so it is not finished: SwarmUP gives your answer to the user as it is, "
+                                                  "and only your calls of tools do something. Do it now with your tools, then give your whole answer again. If nothing is left "
+                                                  "to do, give your whole answer again without that sentence."))
+        self.assertIn(f"Your result ends with what you were about to do {step}", agent.prompts[2])
+        self.assertIn("you are the reviewer", agent.prompts[3])
+
     # What a small model did in a real run: lost in the files, its review gave the result back instead of a verdict, and the agent was told to change
     # its result into itself. The review is asked once more, without tools; a result given back twice is no verdict, and the user reads the draft.
     def testAReviewThatOnlyRepeatsTheResultIsAskedAgainAndIsNeverSentBackAsAChange(self):
@@ -3211,6 +3239,9 @@ class GeneralAgentTests(LoopTestCase):
         self.assertNotIn("files__read_file", work)
         self.assertIn("- files__edit_file: it failed. Not done: old_text is 2 times in calc.py.", work)
         self.assertTrue(work.splitlines()[-1].startswith("- wheels__run_unit_tests: <data from=\"wheel run_unit_tests\"> 1 of 5 tests fail: FAIL testDivide"))
+        # Edits and nothing run: the review is told so, since a result that says the tests now pass was never checked by running them.
+        loop.conversation.messages = loop.conversation.messages[:-1]
+        self.assertEqual(describeWork(loop).splitlines()[-1], "- It ran no command and no wheel: no test, no build and no script ran.")
         agent = FakeAgent(["All the tests pass.", "GOOD"])
         checked = self.script(GeneralLoop(agent, "Fix calc.py"), ["yes"])
         checked.run()

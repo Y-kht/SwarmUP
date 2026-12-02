@@ -26,19 +26,26 @@ const ui = {
   composer: {}, corrections: {}, messages: {}, renderedOnce: false, animate: true, forms: {}, codex: { loading: false, data: null }, budgetDraft: null, costsOpen: false,
   promptDrafts: {}, ruleDrafts: {}, specialisedOpen: false, swarmFolderDraft: null, ownFolders: null, followUp: null, afterSwitch: false, learning: null,
 };
-let pointerDown = false, renderPending = false;
+let pointerDown = false, pointerDownAt = 0, renderPending = false;
 
 
 // ==============
 // Small tools to build the page.
 // ==============
+// What an element does when the user acts on it is kept on the element (element.handlers), and one function calls it. So an element that stays
+// on the page when the page is drawn again (patchNode in page_frame.js) is given its new handlers, which know the new state.
+function dispatch(event) {
+  const handler = this.handlers && this.handlers[event.type];
+  return handler ? handler.call(this, event) : undefined;
+}
+
 function h(tag, props, ...children) {
   const element = document.createElement(tag);
   for (const [key, value] of Object.entries(props || {})) {
     if (value === null || value === undefined || value === false) continue;
     if (key === 'class') element.className = Array.isArray(value) ? value.filter(Boolean).join(' ') : value;
     else if (key === 'style') for (const [name, style] of Object.entries(value)) name.startsWith('--') ? element.style.setProperty(name, style) : (element.style[name] = style);
-    else if (key.startsWith('on')) element.addEventListener(key.slice(2).toLowerCase(), value);
+    else if (key.startsWith('on')) { (element.handlers = element.handlers || {})[key.slice(2).toLowerCase()] = value; element.addEventListener(key.slice(2).toLowerCase(), dispatch); }
     else if (['value', 'checked', 'disabled', 'selected', 'multiple'].includes(key)) element[key] = value;
     else if (key === 'dataset') Object.assign(element.dataset, value);
     else element.setAttribute(key, value === true ? '' : value);
@@ -121,6 +128,27 @@ function shorten(text, width = 90) {
   return line.length <= width ? line : `${line.slice(0, width - 1)}…`;
 }
 
+// A path shortened from its start, which says the least: …/project/notes/ideas.md.
+function shortenPath(path, width = 48) {
+  const text = String(path || '');
+  if (text.length <= width) return text;
+  const separator = text.includes('\\') && !text.includes('/') ? '\\' : '/';
+  const parts = text.split(/[\\/]/);
+  let kept = parts.pop();
+  while (parts.length && kept.length + parts[parts.length - 1].length + 3 <= width) kept = `${parts.pop()}${separator}${kept}`;
+  return kept.length + 2 <= width ? `…${separator}${kept}` : `…${text.slice(1 - width)}`;
+}
+
+// Puts the cursor in a field once the page shows it, and brings the field into view.
+function focusField(key) {
+  requestAnimationFrame(() => {
+    const field = document.querySelector(`[data-key="${CSS.escape(key)}"]`);
+    if (!field) return;
+    field.focus({ preventScroll: true });
+    field.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+}
+
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -175,6 +203,47 @@ function clamped(text, key, limit = 520, className = 'bubble') {
     long ? h('button', { class: 'more-btn', onClick: () => { ui.expanded[key] = !open; render(); } }, open ? 'Show less' : 'Show more') : null);
 }
 
+// What a model writes, as it reads: its code in a code font, its bold words in bold, its titles bold. The boxes keep its lines (white-space:
+// pre-wrap), and nothing a model writes ever becomes HTML: every piece of it is a text node.
+const CODE_BLOCK = /```[^\n`]*\n?([\s\S]*?)(?:```|$)/g;
+const INLINE_MARKS = /`([^`\n]+)`|\*\*(?=\S)([^*\n]+?)\*\*/g;
+const TITLE_LINE = /^#{1,6}\s+(.+?)\s*#*\s*$/;
+
+function inlineMarks(line) {
+  const parts = [];
+  let last = 0;
+  for (const match of line.matchAll(INLINE_MARKS)) {
+    if (match.index > last) parts.push(line.slice(last, match.index));
+    parts.push(match[1] !== undefined ? h('code', { class: 'inline-code' }, match[1]) : h('b', {}, match[2]));
+    last = match.index + match[0].length;
+  }
+  if (last < line.length) parts.push(line.slice(last));
+  return parts;
+}
+
+function proseOf(text) {
+  return text.split('\n').flatMap((line, index) => {
+    const title = TITLE_LINE.exec(line);
+    return [index ? '\n' : null, title ? h('b', { class: 'text-title' }, inlineMarks(title[1])) : inlineMarks(line)];
+  });
+}
+
+// A code block is a block of its own: the line break just before it and just after it would show as empty lines.
+function richText(text) {
+  const source = String(text ?? '');
+  const parts = [];
+  let last = 0;
+  for (const match of source.matchAll(CODE_BLOCK)) {
+    const before = source.slice(last, match.index).replace(last ? /^\n/ : /^$/, '').replace(/\n$/, '');
+    if (before) parts.push(...proseOf(before));
+    parts.push(h('pre', { class: 'code-block' }, h('code', {}, match[1].replace(/\n$/, ''))));
+    last = match.index + match[0].length;
+  }
+  const rest = source.slice(last).replace(last ? /^\n/ : /^$/, '');
+  if (rest) parts.push(...proseOf(rest));
+  return parts;
+}
+
 // What the leader writes as JSON (who waits for whom, which agents a correction concerns) is shown as a list.
 function pretty(text) {
   const trimmed = String(text || '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
@@ -190,7 +259,7 @@ function pretty(text) {
       }
     } catch (error) { /* not JSON: shown as it is */ }
   }
-  return String(text || '');
+  return richText(text);
 }
 
 function extLink(url, label) {

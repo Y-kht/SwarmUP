@@ -134,6 +134,20 @@ class QuestionTests(unittest.TestCase):
             self.assertEqual((found, [reply["value"] for reply in replies]), (kind, values), text)
         self.assertEqual(interface_views.describeQuestion("Password for x:", secret=True), ("secret", []))
 
+    # The window answers with buttons, so its questions never say "type yes": the question stays as it was asked for the command line.
+    def testTheWordsOfAQuestionMatchItsButtons(self):
+        words = {
+            "Do you approve? Type yes to approve, no to reject, or write what you want changed:": "Do you approve? Approve it, reject it, or write what you want changed.",
+            "Coder: type yes to approve, no to reject, or write what you want changed:": "Coder: Approve it, reject it, or write what you want changed.",
+            "Type continue to try again, or cancel to stop here:": "Try again, or cancel the swarm?",
+            "Type stop to stop here, or continue to go on until the end:": "Stop here, or go on until the end?",
+            "Send it again? (yes/no)": "Send it again?",
+            "Username for ieeexplore.ieee.org:": "Username for ieeexplore.ieee.org:",
+        }
+        for text, shown in words.items():
+            self.assertEqual(interface_views.windowWords(text), shown, text)
+        self.assertNotIn("type", interface_views.windowWords(prompts.LOST_AGENT_QUESTION.format(name="A", task="t", missing="- B")).lower())
+
     def testTheCommandLineHintIsKeptForEditing(self):
         field = {"key": "testCommand", "kind": "command"}
         self.assertEqual(interface_views.describeRawValue(field, ["python", "-m", "pytest", "my tests"]), "python -m pytest 'my tests'" if interface_views.os.name != "nt" else 'python -m pytest "my tests"')
@@ -662,6 +676,22 @@ class VramTests(SessionTestCase):
         self.act("removeAgent", agentId=agentId)
         self.assertEqual(freed, [True])
         self.assertEqual(self.session.trash["spec"]["name"], spec["name"])
+
+    # A run that ended keeps its models for a follow-up: the user frees the GPUs, never while the swarm or the architect works with them.
+    def testTheModelsOfARunThatEndedCanLetTheirMemoryGo(self):
+        self.act("setMission", mission="Write about bees.")
+        self.chooseApi(self.addWriter())
+        client, freed = self.session.specs[0]["client"], []
+        client.isLoaded, client.unload = True, lambda: freed.append(True)
+        with everywhere(session_core.Session, "isBusy", lambda session: True):
+            with self.assertRaisesRegex(ValueError, "still works with its models"):
+                self.session.act("freeMemory", {})
+        with everywhere(session_core.Session, "architectWorks", lambda session: True):
+            with self.assertRaisesRegex(ValueError, "The architect still writes"):
+                self.session.act("freeMemory", {})
+        self.assertEqual(freed, [])
+        self.assertEqual(self.session.act("freeMemory", {})["freed"], 1)
+        self.assertEqual(freed, [True])
 
 
 class LeaderModeTests(SessionTestCase):

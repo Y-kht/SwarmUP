@@ -225,6 +225,7 @@ function drawParticles() {
     dot.setAttribute('r', '5');
     dot.setAttribute('class', 'particle');
     dot.innerHTML = `<animateMotion dur="1.1s" repeatCount="1" fill="freeze" path="${path}"/>`;
+    dot.kept = true;
     svg.append(dot);
     setTimeout(() => dot.remove(), 1200);
   }

@@ -2,17 +2,90 @@
 'use strict';
 
 // ==============
-// Drawing. The page is drawn again when the state changes, keeping the focus, what is selected in a text, and the scroll.
-// A redraw waits while a mouse button is down, so a click is never lost.
+// Drawing. The page is drawn again when the state changes. What is already on the page is changed in place (patchChildren): an element that
+// stays keeps its scroll, its focus, what is typed in it and the animations that run, so the page never blinks. Only a new view, or a new
+// window over the page, is drawn from nothing, with its entrance. A redraw waits while a mouse button is down, so a click is never lost;
+// it does not wait for ever, because a button released outside the window is never told to the page.
 // ==============
+const POINTER_WAIT = 1500;
+const PROPERTIES = ['value', 'checked', 'disabled', 'selected', 'multiple', 'indeterminate'];
+// What the user set on an element by hand stays: a report that was opened (open), and the size of a text box that was made taller (patchNode).
+const KEPT_BY_HAND = { DETAILS: 'open' };
+// The classes that make an element enter (views.css). An element that stays keeps them: taken away in the middle of its entrance, it would jump.
+const ENTRANCES = ['enter', 'enter-2', 'enter-3', 'new'];
+
 function scheduleRender() {
   if (renderPending) return;
   renderPending = true;
   requestAnimationFrame(() => {
     renderPending = false;
-    if (pointerDown) return;
+    if (pointerDown && performance.now() - pointerDownAt < POINTER_WAIT) { setTimeout(scheduleRender, 200); return; }
+    pointerDown = false;
     render();
   });
+}
+
+// Whether an element of the page can become a new one: the same kind of element, the same item of a list (its id), and the same field when it
+// is one (so a field never gets what was typed in another).
+function sameNode(old, fresh) {
+  if (old.nodeType !== fresh.nodeType || old.nodeName !== fresh.nodeName) return false;
+  if (old.nodeType !== Node.ELEMENT_NODE) return true;
+  return ['data-key', 'id', 'type'].every(name => old.getAttribute(name) === fresh.getAttribute(name));
+}
+
+function classesOf(old, fresh) {
+  const kept = ENTRANCES.filter(name => old.classList.contains(name) && !fresh.classList.contains(name));
+  return [fresh.getAttribute('class') || '', ...kept].join(' ').trim();
+}
+
+function patchNode(old, fresh) {
+  if (old.nodeType !== Node.ELEMENT_NODE) {
+    if (old.data !== fresh.data) old.data = fresh.data;
+    return;
+  }
+  const resized = old.nodeName === 'TEXTAREA' ? { height: old.style.height, width: old.style.width } : null;
+  for (const name of old.getAttributeNames()) if (!fresh.hasAttribute(name) && KEPT_BY_HAND[old.nodeName] !== name && name !== 'class') old.removeAttribute(name);
+  for (const name of fresh.getAttributeNames()) if (old.getAttribute(name) !== fresh.getAttribute(name) && name !== 'class') old.setAttribute(name, fresh.getAttribute(name));
+  if (resized) for (const [name, size] of Object.entries(resized)) if (size && !fresh.style[name]) old.style[name] = size;
+  const classes = classesOf(old, fresh);
+  if ((old.getAttribute('class') || '') !== classes) classes ? old.setAttribute('class', classes) : old.removeAttribute('class');
+  old.handlers = fresh.handlers;
+  for (const type of Object.keys(fresh.handlers || {})) old.addEventListener(type, dispatch);
+  patchChildren(old, [...fresh.childNodes]);
+  for (const name of PROPERTIES) if (name in fresh && old[name] !== fresh[name]) old[name] = fresh[name];
+}
+
+// The next node of the page from node on that patchChildren may change: what was added for a moment (kept: a dot that runs along a line of the
+// map) is left alone, and leaves by itself.
+function drawnFrom(node) {
+  while (node && node.kept) node = node.nextSibling;
+  return node;
+}
+
+// Makes the children of an element the new ones, changing only what differs. One element more or one less among them (a warning that comes, a
+// card that leaves, the oldest message of a long conversation) moves the others instead of making them again.
+function patchChildren(parent, fresh) {
+  let cursor = drawnFrom(parent.firstChild);
+  fresh.forEach((next, index) => {
+    const old = cursor;
+    if (!old) { parent.append(next); return; }
+    const after = drawnFrom(old.nextSibling);
+    if (sameNode(old, next)) { cursor = after; patchNode(old, next); }
+    else if (after && sameNode(after, next)) { old.remove(); cursor = drawnFrom(after.nextSibling); patchNode(after, next); }
+    else if (index + 1 < fresh.length && sameNode(old, fresh[index + 1])) parent.insertBefore(next, old);
+    else { cursor = after; parent.replaceChild(next, old); }
+  });
+  while (cursor) {
+    const following = drawnFrom(cursor.nextSibling);
+    cursor.remove();
+    cursor = following;
+  }
+}
+
+function draw(holder, fresh, anew) {
+  const children = [fresh].flat().filter(Boolean);
+  if (anew) holder.replaceChildren(...children);
+  else patchChildren(holder, children);
 }
 
 function saveFocus() {
@@ -44,14 +117,17 @@ function render() {
   const view = VIEWS[ui.view] ? ui.view : 'home';
   const page = VIEWS[view]();
   const saved = saveFocus();
+  const shown = `${store.state.tab}:${view}`;
+  const anew = ui.shown !== shown;
+  ui.shown = shown;
   document.getElementById('app').classList.toggle('no-guide', !page.guide);
-  document.getElementById('sidebar').replaceChildren(renderSidebar());
-  document.getElementById('header').replaceChildren(...[page.header].flat().filter(Boolean));
+  draw(document.getElementById('sidebar'), renderSidebar(), false);
+  draw(document.getElementById('header'), page.header, anew);
   const content = document.getElementById('content');
   content.className = ['content', page.flush && 'flush'].filter(Boolean).join(' ');
-  content.replaceChildren(...[page.content].flat().filter(Boolean));
-  document.getElementById('footer').replaceChildren(...[page.footer].flat().filter(Boolean));
-  document.getElementById('guide').replaceChildren(...(page.guide ? renderGuide(page.guide) : []));
+  draw(content, page.content, anew);
+  draw(document.getElementById('footer'), page.footer, anew);
+  draw(document.getElementById('guide'), page.guide ? renderGuide(page.guide) : [], anew);
   renderModal();
   restoreFocus(saved);
   fitGraphs();
@@ -117,7 +193,8 @@ function renderSidebar() {
   const steps = stepState();
   const needsYou = state.questions.length > 0 || (run?.ready || []).length > 0;
   const theme = currentTheme();
-  return h('div', { class: 'stack tight', style: { flex: '1', minHeight: '0' } },
+  // The sidebar keeps the height of what it holds, and scrolls when the window is lower: shrunk to fit, its list of missions was squeezed to nothing.
+  return h('div', { class: 'stack tight', style: { flex: '1 0 auto' } },
     h('div', { class: 'brand' }, logo(), h('div', {}, h('div', { class: 'brand-name' }, 'Swarm', h('span', {}, 'UP')), h('div', { class: 'brand-sub' }, 'Your team of AI agents'))),
     h('button', { class: ['nav-item', ui.view === 'home' && 'active'], onClick: () => go('home') }, h('span', { class: 'nav-step' }, icon('home', 'sm')), 'Home'),
     missionTabs(),

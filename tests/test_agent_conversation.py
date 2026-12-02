@@ -16,7 +16,7 @@ sys.path[:0] = [str(folder) for folder in sorted((Path(__file__).resolve().paren
 import agent_conversation
 import agent_prompts as prompts
 import harness_utils
-from agent_conversation import Conversation
+from agent_conversation import Conversation, describeCall
 from mission_memory import WorkSession
 from model_support import ModelMemoryError
 from agent_tools import undoChanges
@@ -255,6 +255,33 @@ class ConversationTests(ConversationTestCase):
         for saved in ('{"system": "S", "messages": [{"role": "us', '[1, 2]', '{"system": "S", "messages": ["x"], "delivered": [0, 0]}', '{"system": "S", "messages": [], "delivered": "no"}'):
             path.write_text(saved, encoding="utf-8")
             self.assertEqual(Conversation.load(loop).messages, [], saved)
+
+    # A small model often ends its answer with the step it is about to make, and stops there: it is asked once to make it, then to answer.
+    def testAnAnswerThatEndsWithAStepItDidNotMakeIsAskedToMakeIt(self):
+        loop = self.chatLoop([use(act("edit_file", path="notes/ideas.md", old_text="Wax", new_text="Wax and pollen")), say("I changed the notes. Let me read them again to check."),
+                              use(act("read_file", path="notes/ideas.md")), say("I changed the notes, and they read well.")])
+        self.assertEqual(loop.askAgent("Improve the notes."), "I changed the notes, and they read well.")
+        asked = [message["content"] for message in loop.agent.seen[2]["messages"] if message["role"] == "user"]
+        self.assertIn('Your answer ends with what you were about to do ("Let me read them again to check")', asked[-1])
+        # Asked once: the same ending a second time is the answer.
+        loop = self.chatLoop([say("Done. Let me run the tests."), say("Done. Let me run the tests.")])
+        self.assertEqual(loop.askAgent("Work."), "Done. Let me run the tests.")
+        self.assertEqual(len(loop.agent.seen), 2)
+        # A plan says what the agent will do; a request of a leader is not its own work; and "let me know" announces nothing.
+        for text, own, planning in (("My plan: first I read the notes. Then I will check the facts.", True, True), ("It is good. Let me check the facts.", False, False),
+                                    ("Done. Let me know if you want changes.", True, False)):
+            loop = self.chatLoop([say(text)])
+            loop.planning = planning
+            self.assertEqual(loop.askAgent("Work.", own=own) if own else Conversation(loop, own=False).ask("Work."), text)
+            self.assertEqual(len(loop.agent.seen), 1, text)
+
+    # What an agent does is shown in a line: a long path keeps its end, the file, and loses the folders it starts with.
+    def testALongPathIsShownByItsEnd(self):
+        folder = "/home/someone/projects/" + "a-very-long-folder-name/" * 4
+        self.assertEqual(describeCall("files__read_file", {"path": folder + "calc.py", "start_line": 3}),
+                         'files__read_file("path": ".../a-very-long-folder-name/a-very-long-folder-name/calc.py", "start_line": 3)')
+        self.assertEqual(describeCall("processes__run_command", {"command": "x" * 100}), 'processes__run_command("command": "' + "x" * 77 + '...")')
+        self.assertEqual(describeCall("files__write_file", {"path": "a.md", "content": "long " * 100}), 'files__write_file("path": "a.md")')
 
     def testMessagesArriveBetweenTwoStepsOfTheWork(self):
         def working(loop):

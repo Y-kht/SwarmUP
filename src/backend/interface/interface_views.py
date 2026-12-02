@@ -1,6 +1,7 @@
 # What the window shows: the models, the questions and the answers, the events of a swarm, the fields of the forms, and the
 # folders of the computer.
 import os
+import re
 import shlex
 import shutil
 import string
@@ -61,6 +62,28 @@ PERMISSION_REPLIES = [{"label": "Allow once", "value": "once", "style": "primary
                       {"label": "Allow for every agent until the next run", "value": "all", "style": "ghost"}, {"label": "Deny", "value": "deny", "style": "danger"}]
 # A wheel (a script of the architect) can also be allowed always: this version of it, in every swarm, until it changes.
 ALWAYS_REPLY = {"label": "Always allow this version of the wheel", "value": "always", "style": "ghost"}
+
+
+# The words of a question in the window, where the usual answers are buttons: "type yes to approve" is for the command line. The question itself
+# stays as it was asked, for the command line and the journal.
+WINDOW_WORDS = [
+    (re.compile(r"\s*type yes to approve all of them, no to reject all of them, the name of an agent to look at it alone, or write what you want changed:?\s*$", re.I),
+     " Approve them all, reject them all, click an agent on the map to decide it alone, or write what you want changed."),
+    (re.compile(r"\s*type yes to approve, no to reject, or write what you want changed:?\s*$", re.I), " Approve it, reject it, or write what you want changed."),
+    (re.compile(r"\s*type yes to approve it, or no \(followed by what you want instead, if you like\):?\s*$", re.I), " Approve it, or reject it and write what you want instead."),
+    (re.compile(r"\s*type yes, no, or what you want changed:?\s*$", re.I), " Approve it, reject it, or write what you want changed."),
+    (re.compile(r"^\s*type stop to stop here, or continue to go on until the end:?\s*$", re.I), "Stop here, or go on until the end?"),
+    (re.compile(r"^\s*type continue to try again, or cancel to stop here:?\s*$", re.I), "Try again, or cancel the swarm?"),
+    (re.compile(r"\s*\(yes/no\)\s*$", re.I), ""),
+]
+
+
+def windowWords(text):
+    words = str(text)
+    for pattern, replacement in WINDOW_WORDS:
+        words = pattern.sub(replacement, words)
+    words = words.strip()
+    return words[:1].upper() + words[1:] if words else words
 
 
 def describeQuestion(text, secret=False, kind=None, payload=None):

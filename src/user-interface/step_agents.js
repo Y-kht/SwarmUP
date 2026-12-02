@@ -18,7 +18,13 @@ function viewAgents() {
       guide: null,
     };
   }
-  const addAgent = () => act('addAgents', { count: 1 }, { busy: 'addAgents' });
+  // A new agent waits for its instructions: the cursor is already in them.
+  const addAgent = async () => {
+    const before = new Set(store.state.agents.map(agent => agent.id));
+    if (!await act('addAgents', { count: 1 }, { busy: 'addAgents' })) return;
+    const added = store.state.agents.find(agent => !before.has(agent.id) && agent.task === 'agent');
+    if (added) focusField(`prompt-${added.id}`);
+  };
   return {
     header: header(stepEyebrow('agents'), 'What must each agent do?', leaderMode ? 'The team the leader proposed and you approved. You can still change its instructions, add or remove agents: the leader stays first and leads.' :
       'Choose how many agents you need, and write what each one must do, in your own words. The first agent is the leader: it does its own work, works last, and summarises the work of the others for you.', null),
@@ -191,6 +197,11 @@ async function openAgentForm(task, agentId, live = false) {
   modal.form = data.form;
   modal.name = data.form.name;
   modal.values = startValues(data.form);
+  // What was typed or chosen on the card and not saved yet (the rules of an agent without instructions cannot be saved alone) goes on in the form.
+  if (task === 'agent' && agentId) {
+    if (ui.promptDrafts[agentId] !== undefined) modal.values.prompt = ui.promptDrafts[agentId];
+    if (ui.ruleDrafts[agentId] !== undefined) modal.values.rules = [...ui.ruleDrafts[agentId]];
+  }
   render();
 }
 
@@ -456,6 +467,8 @@ function agentFormModal(modal) {
   const save = async () => {
     const data = await act('saveAgent', { task: modal.task, agentId: modal.agentId, values: modal.values, name: modal.name, live: modal.live }, { busy: 'saveAgent', form: modal });
     if (data) {
+      ui.promptDrafts[data.agentId] = undefined;
+      ui.ruleDrafts[data.agentId] = undefined;
       closeModal();
       const agent = store.state.agents.find(item => item.id === data.agentId);
       if (agent?.pending) {

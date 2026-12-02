@@ -1264,7 +1264,7 @@ class EndToEndTests(ProgramCase):
         text = script.text()
         self.assertIn("VRAM the swarm is expected to need: 19.2 GB. Left in the GPUs: 32.4 GB.", text)
         self.assertIn("Swarm: Write a text | mode: execute | VRAM: 19.2 of 51.6 GB expected, 51.1 GB free now", text)
-        self.assertIn("Summary of the results:\n- Writer (writer): waiting for the user: A short text.", text)
+        self.assertIn("The result, for your approval:\nA short text.", text)
         self.assertEqual(len(self.models), 1)
         self.assertEqual(len(self.models[0].prompts), 1)
         self.assertIn("- Writer: done. result: A short text.", text)

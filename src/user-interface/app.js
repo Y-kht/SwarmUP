@@ -216,11 +216,11 @@ function clearForNewSwarm() {
 function renderModal() {
   const layer = document.getElementById('modal');
   const questions = store.state.questions;
-  let content = null;
-  if (questions.length && ui.view !== 'run') content = questionModal(questions[0]);
-  else if (store.state.jobs.newSwarm?.state === 'running') content = lastPassModal();
+  let content = null, shown = null;
+  if (questions.length && ui.view !== 'run') [content, shown] = [questionModal(questions[0]), `question-${questions[0].id}`];
+  else if (store.state.jobs.newSwarm?.state === 'running') [content, shown] = [lastPassModal(), 'lastPass'];
   else if (ui.modal) {
-    const modal = ui.modal;
+    const modal = shown = ui.modal;
     const builders = {
       tasks: taskPickerModal, agent: agentFormModal, browse: browseModal, model: modelPickerModal, help: helpModal, stop: stopModal, cancel: cancelModal,
       join: joinModal, removeAgent: removeAgentModal, settings: settingsModal, deleteMission: deleteMissionModal, calls: callsModal, wheel: wheelModal, retireWheel: retireWheelModal, pattern: patternModal,
@@ -231,8 +231,10 @@ function renderModal() {
     };
     content = builders[modal.type] ? builders[modal.type](modal) : null;
   }
+  // The same window is changed in place; another one opens with its entrance.
   layer.classList.toggle('open', !!content);
-  layer.replaceChildren(...(content ? [content] : []));
+  draw(layer, content, layer.shown !== shown);
+  layer.shown = content ? shown : null;
   layer.onclick = () => { if (!questions.length || ui.view === 'run') { if (ui.modal && ['help', 'tasks'].includes(ui.modal.type)) closeModal(); } };
 }
 
@@ -254,8 +256,12 @@ function tick() {
 async function start() {
   document.documentElement.dataset.theme = currentTheme();
   document.querySelector('.splash-logo').innerHTML = LOGO;
-  addEventListener('pointerdown', () => { pointerDown = true; }, true);
-  addEventListener('pointerup', () => { pointerDown = false; setTimeout(scheduleRender, 0); }, true);
+  const release = () => { pointerDown = false; setTimeout(scheduleRender, 0); };
+  addEventListener('pointerdown', () => { pointerDown = true; pointerDownAt = performance.now(); }, true);
+  addEventListener('pointerup', release, true);
+  addEventListener('pointercancel', release, true);
+  // The window lost the focus while a button was down (another window took it): its release will never be told to the page.
+  addEventListener('blur', event => { if (event.target === window) release(); });
   addEventListener('keydown', event => {
     if (event.key === 'Escape' && ui.modal && !(store.state?.questions.length && ui.view !== 'run')) closeModal();
   });

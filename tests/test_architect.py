@@ -369,6 +369,14 @@ class LifecycleTests(ArchitectTestCase):
 
 
 class ChoiceTests(ArchitectTestCase):
+    # Two local models of 19.7 GB fit on these GPUs, whatever GPUs the computer that runs the tests has (one GPU of 24 GB made two tests fail).
+    def setUp(self):
+        super().setUp()
+        gpus = [{"index": 0, "name": "A", "total": 24.0, "free": 23.0}, {"index": 1, "name": "B", "total": 24.0, "free": 23.0}]
+        patcher = everywhere(harness_utils, "readGpus", lambda: [dict(gpu) for gpu in gpus])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def testTheModelOfTheArchitect(self):
         swarm = Swarm("Mission")
         local = getModelInfo("Qwen/Qwen3-8B")

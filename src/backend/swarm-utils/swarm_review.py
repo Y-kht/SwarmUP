@@ -161,15 +161,25 @@ class SwarmReview:
         missing = [name for name in names if name not in draft]
         return f"Name every agent, you forgot: {missing}" if missing else ""
 
+    # A swarm of one agent has nothing to summarise: the user reads its draft itself, as it wrote it.
+    def isLone(self):
+        return len(self.members) == 1 and not self.removed
+
+    def summaryTitle(self, what, approved=False):
+        if self.isLone():
+            return f"The approved {what}" if approved else f"The {what}, for your approval"
+        return f"Summary of the {'approved ' if approved else ''}{what}s"
+
     # The summary names every agent that started. If the leader cannot write it, the state of the agents is shown as it is, so the user can always decide.
-    # A swarm of one agent has nothing to summarise: the user reads the draft itself, instead of a summary of it.
     def writeSummary(self, request):
         leader = self.getMember(self.leader)
         progress = self.describeProgress(SHOWN_DRAFT_CHARS if self.leaderIsUser() else None)
         started = [name for name, member in self.members.items() if member["status"] != "waiting"]
         template = prompts.PLAN_SUMMARY_PROMPT if leader["mode"] == "plan" else prompts.EXECUTION_SUMMARY_PROMPT
         summary = None
-        if len(self.members) > 1 and not self.leaderIsUser():
+        if self.isLone():
+            summary = str((leader["draft"] if leader["review"] == "ready" else leader["result"]) or "").strip() or None
+        elif len(self.members) > 1 and not self.leaderIsUser():
             try:
                 prompt = template.format(mission=self.mission, agents=progress, request=request or "nothing")
                 summary = leader["agent"].reviewLoop(prompt, lambda draft: self.checkSummary(draft, started), ask=False, own=False)
@@ -244,7 +254,7 @@ class SwarmReview:
         what = "plan" if self.members[self.leader]["mode"] == "plan" else "result"
         summary = self.writeSummary(request)
         with leader.userLock:
-            leader.notifyUser(f"[{self.leader}] Summary of the {what}s:\n{summary}")
+            leader.notifyUser(f"[{self.leader}] {self.summaryTitle(what)}:\n{summary}")
             if len(self.members) > 1:
                 leader.notifyUser(f"You can also check, approve or correct the {what} of each agent by clicking on its name in the swarm.")
             for name in shown:

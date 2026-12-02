@@ -9,7 +9,7 @@ from datetime import datetime
 from agent_journal import BuildLog
 from gpu_check import checkVram, readGpus
 from harness_utils import USER_NAME, describeError
-from interface_views import FormError, USER_ERRORS, describeAnswer, describeModel, describeQuestion, formatEvent
+from interface_views import FormError, USER_ERRORS, describeAnswer, describeModel, describeQuestion, formatEvent, windowWords
 from internet_cache import describeCached
 from mission_costs import MissionCosts
 from model_clients import createModel
@@ -80,7 +80,7 @@ class Session(SessionSteps, SessionModels, SessionRuns, SessionSaved, SessionMcp
             "resumeForm", "resume", "prepareCancel", "abandon", "refreshUnfinished", "openLink", "codexAccount", "codexSignIn", "codexCancel", "joinLive",
             "removeLive", "setBuildMode", "buildWithLeader", "setBudget", "saveSettings", "quit", "addAgents", "setSwarmFolder", "followUp", "calls", "mcpServers",
             "mcpAdd", "mcpInspect", "mcpApprove", "mcpRemove", "setArchitect", "wheels", "setWheels", "learning", "patterns", "patternBrief", "patternDetail", "searchPatterns",
-            "minePatterns", "wheelDetail", "approveWheel", "revokeWheel", "retireWheel", "architectNotes", "skipLastPass")}
+            "minePatterns", "wheelDetail", "approveWheel", "revokeWheel", "retireWheel", "architectNotes", "skipLastPass", "freeMemory")}
 
     def reset(self):
         self.mission = ""
@@ -137,7 +137,7 @@ class Session(SessionSteps, SessionModels, SessionRuns, SessionSaved, SessionMcp
             if self.closing:
                 return ""
             self.questionNumber += 1
-            question = {"id": self.questionNumber, "speaker": name, "text": str(text), "secret": secret, "kind": kind, "replies": replies, "payload": payload,
+            question = {"id": self.questionNumber, "speaker": name, "text": str(text), "words": windowWords(text), "secret": secret, "kind": kind, "replies": replies, "payload": payload,
                         "context": self.context.pop(name, []), "shown": shown, "event": event, "answer": "", "time": f"{datetime.now():%H:%M:%S}"}
             self.questions[question["id"]] = question
             self.touch()
