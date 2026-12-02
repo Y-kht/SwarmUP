@@ -10,9 +10,10 @@
 import json
 import shlex
 
-import agent_prompts as prompts
+from call_formats import answerText
 from call_reader import newCallId, readToolCalls
 from loose_json import parseJson, readLoose
+from tool_guide import commandOf, textToolsPrompt
 
 
 class PromptAdapter:
@@ -30,12 +31,13 @@ class PromptAdapter:
         if callable(attach):
             attach(loop)
 
+    # What the model thought before it answered is not part of its answer (answerText).
     def converse(self, system, messages, tools, onText=None):
-        text = self.agent.input(renderPrompt(system, messages, tools))
+        text = str(self.agent.input(renderPrompt(system, messages, tools)) or "")
         if not tools:
-            return {"text": text, "calls": [], "raw": None, "cut": False}
+            return {"text": answerText(text), "calls": [], "raw": None, "cut": False}
         calls, rest = readToolCalls(text, tools)
-        return {"text": rest, "calls": calls, "raw": None, "cut": False}
+        return {"text": answerText(rest), "calls": calls, "raw": None, "cut": False}
 
 
 def writeCalls(calls):
@@ -46,7 +48,7 @@ def writeCalls(calls):
 def renderPrompt(system, messages, tools):
     parts = [system] if system else []
     if tools:
-        parts.append(prompts.TEXT_TOOLS_PROMPT.format(tools=json.dumps(tools, ensure_ascii=False)))
+        parts.append(textToolsPrompt(tools))
     for message in messages:
         if message["role"] == "user":
             parts.append(f"[SwarmUP]\n{message['content']}")
@@ -99,12 +101,9 @@ def typedArguments(name, arguments, tools):
             for key, value in arguments.items()}
 
 
+# Each tool as a command, with the kind of each argument and * for the ones it needs (tool_guide.commandOf).
 def describeCommands(tools):
-    lines = []
-    for tool in tools:
-        properties = (tool.get("parameters") or {}).get("properties") or {}
-        lines.append(f"/{tool['name']} " + " ".join(f"{key}=..." for key in properties) + f"  {tool.get('description', '').split('. ')[0].rstrip('.')}.")
-    return "\n".join(lines)
+    return "\n".join(commandOf(tool) for tool in tools)
 
 
 def adapterOf(agent):

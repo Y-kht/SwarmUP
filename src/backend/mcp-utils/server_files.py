@@ -3,8 +3,7 @@ from agent_tools import READ_LINES, onToolbox
 from mcp_kit import ServerSpec, ToolSpec
 
 
-VERSION = "1.1.0"
-TEXT = {"type": "string"}
+VERSION = "1.2.0"
 PATH = {"type": "string", "description": "A path in your folder, or in @temp/, @memory/ or @long-term/."}
 WHERE = {"type": "string", "description": "A folder in your folder, or @temp, @memory or @long-term (or a folder in them). Empty for your folder."}
 REASON = {"type": "string", "description": "Why you do it, in a sentence the user reads."}
@@ -15,10 +14,12 @@ TOOLS = [
              "Use it first to see what is there. Use files__find_files to look for names, and files__search_files to look for words.", {"path": WHERE},
              run=onToolbox("list_files"), readOnly=True, idempotent=True),
     ToolSpec("find_files", "Find the files and folders whose name matches a pattern like *.tex, or contains some letters, at every depth. "
-             "Use files__search_files to look for words inside the files.", {"pattern": TEXT, "path": WHERE}, ["pattern"],
+             "Use files__search_files to look for words inside the files.",
+             {"pattern": {"type": "string", "description": "A pattern of names like *.py or test_*, or some letters of the name."}, "path": WHERE}, ["pattern"],
              run=onToolbox("find_files"), readOnly=True, idempotent=True),
     ToolSpec("search_files", "Find the lines of the text files that contain some words (capitals do not matter), with their file and line number. "
-             "Then read the part you need with files__read_file.", {"text": TEXT, "path": WHERE}, ["text"], run=onToolbox("search_files"), readOnly=True, idempotent=True),
+             "Then read the part you need with files__read_file.",
+             {"text": {"type": "string", "description": "The words to find, as they are written in the files."}, "path": WHERE}, ["text"], run=onToolbox("search_files"), readOnly=True, idempotent=True),
     ToolSpec("read_file", "Read a file (text, .docx or .pdf), with the number of each line. A long file is read in parts: start_line and line_count. "
              "Read a file before you change it.",
              {"path": PATH, "start_line": {"type": "integer", "description": "The first line to read, 1 by default."},
@@ -30,7 +31,11 @@ TOOLS = [
              run=onToolbox("write_file"), destructive=True),
     ToolSpec("edit_file", "Replace a passage of a text file with another one. Copy old_text exactly from the file (read it first): it must be found once, "
              "unless replace_all is true. " + CARD,
-             {"path": PATH, "old_text": TEXT, "new_text": TEXT, "replace_all": {"type": "boolean"}, "reason": REASON}, ["path", "old_text", "new_text"],
+             {"path": PATH, "old_text": {"type": "string", "description": "The passage as it is in the file now, copied exactly with its spaces and line breaks (not the numbers "
+                                                            "files__read_file shows), with enough lines to be found once."},
+              "new_text": {"type": "string", "description": "The text that takes its place."},
+              "replace_all": {"type": "boolean", "description": "True: every place where old_text is changes. Only when every one must change."}, "reason": REASON},
+             ["path", "old_text", "new_text"],
              run=onToolbox("edit_file"), destructive=True),
     ToolSpec("make_folder", "Create a folder, with the folders above it. " + CARD, {"path": PATH, "reason": REASON}, ["path"],
              run=onToolbox("make_folder"), idempotent=True),

@@ -11,6 +11,7 @@ from agent_storehouse import folderProblem, resultsFolder, safeName
 from agent_tools import describeChanges, undoChanges
 from model_adapters import adapterOf
 from harness_utils import ConnectionLost, USER_LOCK, asConnectionLost, checkLength, isNo, isOnline, isYes, loadRules
+from reply_words import isOk
 
 
 PLAN_LENGTH = 150
@@ -325,7 +326,7 @@ class Loop:
             return ""
         answer = self.askAgent("Check the draft below against the rules that apply to what the agent writes. "
                                f"Reply only OK if it follows all of them, otherwise list the rules it breaks.\n\n{draft}", tools=False)
-        return "" if answer.strip().upper().startswith("OK") else answer
+        return "" if isOk(answer) else answer
 
     def checkNewMessages(self, messagesBefore):
         return "The user sent new messages while this draft was being written. Make sure the draft follows them." if len(self.userMessages) > messagesBefore else ""

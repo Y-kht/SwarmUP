@@ -33,10 +33,11 @@ THE RULES OF A WHEEL
   for a text file, and for a PDF: import pypdf, then pypdf.PdfReader(path).pages and page.extract_text(). Only a wheel of steps calls tools.
 - A wheel is a script, never a summary. It does one job completely, with typed inputs for what changes from one time to the next (a path, a
   test name, an address), and gives back only what the agent needs next (the failing tests and their first error, not the whole log).
-- Its summary says its main objective in one or two sentences, for the agents that will call it: what it does and what it gives back.
+- Its summary says its main objective in one or two sentences, for the agents that will call it: what it does and what it gives back. Each input
+  has a type and a description that says what to give, with its format; an input the agents can leave out has a "default", which the wheel gets.
 - A script wheel is Python, standard library first. It starts with WHEEL = {{...}} written out in full, then def run(args, folder):
   WHEEL = {{"name": "run_unit_tests", "summary": "Runs the unittest suite of the project and gives the failing tests with their first error line.",
-           "kind": "script", "inputs": {{"pattern": {{"type": "string", "description": "Which test files, like test_*.py."}}}}, "required": [],
+           "kind": "script", "inputs": {{"pattern": {{"type": "string", "description": "Which test files, like test_*.py.", "default": "test_*.py"}}}}, "required": [],
            "changes": False, "network": False, "timeout": 300}}
   def run(args, folder):
       ...  # run commands with subprocess (a list of arguments, cwd=folder, a timeout), parse, and return a short text or a dictionary.

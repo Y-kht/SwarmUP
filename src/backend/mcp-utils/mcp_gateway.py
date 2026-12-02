@@ -22,7 +22,7 @@ from mcp.shared.memory import create_client_server_memory_streams
 
 import mcp_external
 import mcp_policy
-from call_arguments import checkArguments, coerceArguments, nearName
+from call_arguments import MISSING, checkArguments, closeNames, coerceArguments, fitArguments, nearName
 from mcp_kit import DEFAULT_TIMEOUT, AgentContext, ToolProblem, buildServer, fullName, splitName
 from mcp_records import CallRecords
 from mcp_runtime import CURRENT_CALL, RUNTIME
@@ -244,6 +244,21 @@ class AgentLink:
     def nameOf(self, name, readOnly=False):
         return nearName(name, [item["name"] for item in self.tools(readOnly)]) or str(name)
 
+    # A call as the model meant it, before the conversation keeps it: the name of its tool, and the arguments it wrote without their names
+    # ("loose" or "positional", from call_reader.py) fitted to the arguments of that tool when one fit only is possible (call_arguments.fitArguments).
+    def settle(self, call, readOnly=False):
+        shown = {item["name"]: item for item in self.tools(readOnly)}
+        call["name"] = nearName(call.get("name"), shown) or str(call.get("name"))
+        loose, positional = call.pop("loose", MISSING), call.pop("positional", None)
+        tool = shown.get(call["name"])
+        if tool is None or (loose is MISSING and positional is None):
+            return call
+        fitted = fitArguments(tool["parameters"], loose, positional, call.get("arguments"))
+        if fitted is not None:
+            call["arguments"] = fitted
+            call.pop("problem", None)
+        return call
+
     def timeoutOf(self, server, name):
         tool = next((tool for owner, tool in self.listAll() if owner == server and tool.name == name), None)
         meta = (tool.meta or {}).get("swarmup", {}) if tool is not None else {}
@@ -258,7 +273,9 @@ class AgentLink:
         name, arguments = nearName(name, shown) or str(name), {} if arguments is None else arguments
         server, tool = splitName(name)
         if name not in shown:
-            return self.finish(server, tool, arguments, "refused", started, f"Not done: there is no tool {name} for you now. Your tools: {', '.join(shown) or 'none'}.", **mark)
+            close = closeNames(name, shown)
+            guess = f" Did you mean {' or '.join(close)}?" if close else ""
+            return self.finish(server, tool, arguments, "refused", started, f"Not done: there is no tool {name} for you now.{guess} Your tools: {', '.join(shown) or 'none'}.", **mark)
         arguments = coerceArguments(shown[name]["parameters"], arguments)
         problem = checkArguments(name, shown[name]["parameters"], arguments)
         if problem:

@@ -144,6 +144,8 @@ class CheckTests(WheelTestCase):
         self.assertIn("files__search_files without text", missing[0])
         self.assertIn("has no tool read", checkStepTools({"steps": [{"tool": "files__read", "arguments": {}}]})[0])
         self.assertEqual(checkStepTools({"steps": [{"tool": "github__create_issue", "arguments": {}}]}), [])
+        # A step that names an argument with the word of another tool is read as the gateway reads it when the wheel runs.
+        self.assertEqual(checkStepTools({"steps": [{"tool": "files__read_file", "each": "items", "arguments": {"file_path": "{item}"}}]}), [])
 
     def testAStepForEachItemNeedsAList(self):
         each = {**STEPS, "inputs": {"paths": {"type": "array", "items": {"type": "string"}, "description": "The files."}, "path": {"type": "string", "description": "One file."}}, "required": ["paths"],
@@ -343,6 +345,21 @@ class GatewayTests(WheelTestCase):
         refused = self.gateway.link(self.loop(decision="deny", name="Refused"))
         text, error = refused.call("wheels__count_lines", {})
         self.assertIn("The user refused to let you run the wheel count_lines", text)
+
+    # An input the agent leaves out gets the default the WHEEL gives it, and a wheel that fails on what it was given tells the agent its inputs.
+    def testAWheelGetsTheDefaultsOfItsInputsAndAFailureSaysWhatItTakes(self):
+        inputs = {"path": {"type": "string", "description": "The file to count."}, "pattern": {"type": "string", "description": "The files.", "default": "*.txt"}}
+        self.save(script(body="    return args['pattern'] + ' ' + args['path']\n", inputs=inputs, required=["path"]))
+        link = self.gateway.link(self.loop(decision="run"))
+        text, error = link.call("wheels__count_lines", {"path": "a.txt"})
+        self.assertEqual((error, "*.txt a.txt" in text), (False, True), text)
+        tool = next(tool for tool in link.tools() if tool["name"] == "wheels__count_lines")
+        self.assertEqual(tool["parameters"]["properties"]["pattern"]["default"], "*.txt")
+        self.save(script(body="    return args['missing']\n", inputs=inputs, required=["path"]))
+        link.stale = True
+        text, error = self.gateway.link(self.loop(decision="run", name="Other")).call("wheels__count_lines", {"path": "a.txt"})
+        self.assertTrue(error)
+        self.assertIn("call it again with what it needs (its inputs: path* (text), pattern (text) (* is needed))", text)
 
     # A wheel gives what the agent needs next, never a whole log: a long result keeps its beginning and its end, and the journal keeps its size for the architect.
     def testALongResultOfAWheelIsShortened(self):

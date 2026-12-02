@@ -135,12 +135,17 @@ def rulesFileOf(name):
     return next((rules["file"] for rules in listRules() if rules["name"].lower() == str(name).strip().lower() or rules["file"].lower() == str(name).strip().lower()), None)
 
 
+# A yes or a no as a person or an AI agent types it: "yes", "Yes.", "**no**", "ok!".
+def plainAnswer(reply):
+    return str(reply or "").strip().strip(".!*_`'\" ").strip().lower()
+
+
 def isYes(reply):
-    return str(reply or "").strip().lower() in YES_WORDS
+    return plainAnswer(reply) in YES_WORDS
 
 
 def isNo(reply):
-    answer = str(reply or "").strip().lower()
+    answer = plainAnswer(reply)
     return answer in NO_WORDS or answer == ""
 
 

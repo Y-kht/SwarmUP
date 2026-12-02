@@ -12,12 +12,15 @@ from agent_conversation import RUNNING_TOOLS, announcedStep
 from base_loop import Loop
 from harness_utils import GENERAL_RULES, rulesFileOf
 from model_adapters import adapterOf
+from reply_words import labelValue, plainLines
 
 
 CHECK_ROUNDS = 2
 ECHO_CHARS = 120
 VERDICT_MARKS = " \t.*`\"'#>_!-"
-VERDICT_LABEL = re.compile(r"^(?:the\s+)?(?:verdict|answer|result|review)(?:\s+is)?[\s:=*`\"'_-]*(?=good\b)", re.IGNORECASE)
+VERDICT_LABEL = re.compile(r"^(?:the\s+)?(?:verdict|answer|result|review)(?:\s+is)?[\s:=*`\"'_\-–—]*(?=good\b)", re.IGNORECASE)
+# A verdict that is only one of these words, on a line of its own, is GOOD too.
+ALSO_GOOD = ("good", "approved", "pass", "passed", "lgtm", "accepted", "ok", "okay")
 RECORD_FILES = 15
 RECORD_CALLS = 12
 RECORD_CHARS = 240
@@ -45,25 +48,26 @@ def describeWork(loop):
     return "\n".join(lines)
 
 
-# A verdict that starts with GOOD, or that ends with it after the model thought aloud. A model often dresses the word: **GOOD**, "Verdict: GOOD".
+# A verdict that starts with GOOD, or that ends with it after the model thought aloud. A model often dresses the word: **GOOD**, "Verdict: GOOD",
+# "✅ GOOD", "## Verdict — good", or says it with another word alone on its line (APPROVED, PASS).
 def isGood(verdict):
-    lines = [VERDICT_LABEL.sub("", line.strip(VERDICT_MARKS)).strip(VERDICT_MARKS) for line in str(verdict or "").splitlines() if line.strip(VERDICT_MARKS)]
-    return bool(lines) and (lines[0].upper().startswith("GOOD") or lines[-1].upper() == "GOOD")
+    lines = [VERDICT_LABEL.sub("", line).strip(VERDICT_MARKS) for line in plainLines(verdict)]
+    lines = [line for line in lines if line]
+    return bool(lines) and (lines[0].upper().startswith("GOOD") or lines[0].lower() in ALSO_GOOD or lines[-1].lower() in ALSO_GOOD)
 
 
 # The verdict of a review in the form GENERAL_CHECK_PROMPT asks for (what was asked, each done or not, then the verdict): what follows its
 # VERDICT, without the word that judges before the problems. A small model saw an unfinished result only when it had to say first what was
 # asked and whether each part was done (12 right answers of 12 on Qwen3-8B, and none of 8 before). A review written otherwise is its own verdict.
-VERDICT_LINE = re.compile(r"^[\W_]*verdict[\W_]*:", re.IGNORECASE | re.MULTILINE)
+# The verdict is what follows its last label, however the model wrote it (VERDICT:, **Verdict** -, "The verdict is", ## Verdict on its own line).
 JUDGING_WORDS = re.compile(r"^[\W_]*(?:bad|not good|not done|not ok|rejected|incomplete)\b[ \t.:!,;*_-]*\n?", re.IGNORECASE)
 
 
 def verdictOf(reply):
     text = str(reply or "").strip()
-    found = list(VERDICT_LINE.finditer(text))
-    if not found:
+    verdict = labelValue(text, "verdict")
+    if verdict is None:
         return text
-    verdict = text[found[-1].end():].strip()
     return JUDGING_WORDS.sub("", verdict).strip() or verdict
 
 

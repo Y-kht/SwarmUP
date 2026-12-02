@@ -522,7 +522,8 @@ class LocalModelTests(unittest.TestCase):
         self.assertTrue(templateOptions["add_generation_prompt"])
         self.assertFalse(templateOptions["enable_thinking"])
         self.assertEqual(libraries.calls["generate"][0]["max_new_tokens"], 50)
-        self.assertEqual(libraries.calls["decoded"], ([100, 101, 102], True))
+        # The text is read with its special tokens: many families of models mark their calls with them.
+        self.assertEqual(libraries.calls["decoded"], ([100, 101, 102], False))
         self.assertEqual(totals(model.usage), {"calls": 2, "input": 10, "output": 6})
         self.assertEqual(len(reports), 2)
         self.assertIn("Loading Qwen/Qwen3.5-9B", reports[0])

@@ -62,6 +62,18 @@ def cleanRequest(text):
     return text[2:] if text.startswith("./") else text
 
 
+# The path of a request in a folder: relative to it, or absolute. A path that starts with / and is not in the folder is a path from the folder
+# itself when it can only mean it (/README.md, or /src/app.py where the folder has src): small models write the root of their folder so.
+def inFolder(root, text):
+    candidate = Path(text).expanduser()
+    candidate = candidate if candidate.is_absolute() else Path(root) / candidate
+    rooted = text.lstrip("/\\")
+    parts = Path(rooted).parts
+    if rooted != text and parts and not Path(text).drive and not isInside(root, candidate) and (len(parts) == 1 or (Path(root) / parts[0]).exists()):
+        return Path(root) / rooted
+    return candidate
+
+
 def isInside(folder, path, base=None):
     candidate = Path(path).expanduser()
     if not candidate.is_absolute():
@@ -183,8 +195,7 @@ def describeTree(folder, sub=""):
 # another form or with other capitals still finds its file, and an unknown one gets the names that are close to it.
 def findPath(root, text, folders=False):
     root, text = Path(root).resolve(), cleanRequest(text)
-    candidate = Path(text).expanduser()
-    candidate = candidate if candidate.is_absolute() else root / candidate
+    candidate = inFolder(root, text)
     if not isInside(root, candidate):
         raise ValueError(f"{text} is outside the folder {root}. Only the files of the folder can be read.")
     if candidate.exists():

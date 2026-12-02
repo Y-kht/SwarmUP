@@ -8,19 +8,25 @@ import agent_prompts as prompts
 from agent_journal import clip
 from harness_utils import isYes
 from loose_json import readReply
+from reply_words import labelValue, onlyWord
 
 
 KEEP, REMOVE = "keep", "remove"
+# The words of a decision, as a leader writes it ("Keep.", "**remove**", "keep it", "it should continue").
+DECISIONS = {"keep": KEEP, "keeps": KEEP, "continue": KEEP, "continues": KEEP, "go on": KEEP, "goes on": KEEP, "remove": REMOVE, "removed": REMOVE, "drop": REMOVE}
+DECISION_KEYS = ("decision", "action", "choice", "verdict", "answer")
 
 
-# What the leader decided about an agent that lost what it waited for: (keep or remove, why), or None when its reply does not say.
+# What the leader decided about an agent that lost what it waited for: (keep or remove, why), or None when its reply does not say. The JSON
+# that was asked, or, from a reply in words, a line that says the decision ("Decision: keep").
 def readDecision(reply):
     try:
         decision = readReply(reply)
     except ValueError:
-        return None
-    word = str(decision.get("decision") or "").strip().strip(".").lower()
-    return (word, str(decision.get("why") or "").strip()) if word in (KEEP, REMOVE) else None
+        decision = {"decision": labelValue(reply, "decision"), "why": labelValue(reply, "why|reason")}
+    said = next((str(decision[key]) for key in DECISION_KEYS if decision.get(key)), "")
+    word = onlyWord(said, DECISIONS) if said.strip() else None
+    return (word, str(decision.get("why") or decision.get("reason") or "").strip()) if word else None
 
 
 class SwarmLosses:

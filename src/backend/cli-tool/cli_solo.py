@@ -15,16 +15,19 @@ import threading
 from pathlib import Path
 
 from architect_manager import attachArchitect
+from call_arguments import closeNames, nearName
 from cli_console import shorten
 from cli_program import buildAgent, report, runSwarm
 from cli_resume import restoreSwarm
 from cli_sessions import findSession, killSession, listSessions, newSessionId, request, startDaemon
 from harness_utils import ARCHITECT_NAME, STATE_LOCK
+from loose_json import readLoose
 from mission_history import loadMission
 from model_adapters import USER_LEADER, Driver, describeCommands, readCommand
 from saved_swarms import UNFINISHED_STATES
 from swarm_harness import Swarm
 from tasks_library import DEFAULT_LOOPS
+from tool_guide import describeTool
 from user_settings import MAX_STEPS_LIMIT
 
 
@@ -161,12 +164,17 @@ class SoloDesk:
         self.changed.notify_all()
         return self.waitForNews(seconds)
 
+    # The tool a model meant is the one it named in another form (read_file, files.read_file), as for every agent (call_arguments.nearName).
     def checkCall(self, turn, message):
         if not turn or turn["kind"] != "work":
             return self.describeWaiting()
         names = [tool["name"] for tool in turn.get("tools") or []]
-        if message.get("name") not in names:
-            return f"You have no tool {message.get('name')} now. Your tools: {', '.join(names) or 'none: this turn only takes an answer'}."
+        name = nearName(message.get("name"), names)
+        if name is None:
+            close = closeNames(message.get("name"), names)
+            guess = f" Did you mean {' or '.join(close)}?" if close else ""
+            return f"You have no tool {message.get('name')} now.{guess} Your tools: {', '.join(names) or 'none: this turn only takes an answer'}."
+        message["name"] = name
         return ""
 
     def describeWaiting(self):
@@ -397,7 +405,7 @@ def ask(info, operation, **details):
 
 def readCall(options):
     if options.args_file:
-        arguments = json.loads(Path(options.args_file).read_text(encoding="utf-8"))
+        arguments = readLoose(Path(options.args_file).read_text(encoding="utf-8"))
         if not isinstance(arguments, dict):
             raise ValueError("The arguments of a tool are one JSON object.")
         return arguments
@@ -446,8 +454,7 @@ def runSoloCommand(options):
     if options.json:
         print(json.dumps(view, ensure_ascii=False, indent=1))
     elif view.get("type") == "tools":
-        print("\n".join(f"{tool['name']}: {tool.get('description', '')}\n  arguments: {json.dumps(tool.get('parameters') or {}, ensure_ascii=False)}" for tool in view["tools"]) or
-              "This turn has no tools.")
+        print("\n".join(describeTool(tool) for tool in view["tools"]) + "\n(* marks an argument the tool needs.)" if view["tools"] else "This turn has no tools.")
     else:
         print(renderView(view, info["id"]))
     if view.get("type") == "error":

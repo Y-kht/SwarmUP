@@ -3,6 +3,7 @@ from datetime import datetime
 import agent_prompts as prompts
 from harness_utils import STOPPED_MESSAGE, SUMMARY_LENGTH, SwarmStopped, USER_NAME, isNo, isOnline, isYes
 from loose_json import readReply
+from reply_words import byNames
 from memory_cache import describeLongTerm
 from model_adapters import adapterOf
 from mission_memory import USER_PROMPTS, splitRecord
@@ -194,7 +195,7 @@ class SwarmReview:
 
     def checkRoute(self, draft, names):
         try:
-            route = readReply(draft)
+            route = byNames(readReply(draft), names)
             valid = all(isinstance(text, str) and text.strip() for text in route.values())
         except ValueError:
             valid = False
@@ -213,7 +214,7 @@ class SwarmReview:
             route = self.getMember(self.leader)["agent"].reviewLoop(prompt, lambda draft: self.checkRoute(draft, names), ask=False, own=False)
         except Exception:
             route = None
-        return readReply(route) if route is not None else {name: comment for name in names}
+        return byNames(readReply(route), names) if route is not None else {name: comment for name in names}
 
     # The leader messages the agents the correction concerns, and they write their drafts again.
     # If no agent is concerned the correction is about the summary itself, and it is returned to write the summary again.
